@@ -9,7 +9,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
   - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
   - **Metric rows (full names):** muted provider label, right-aligned **remaining** percent (tone-colored by usage severity), and a thin gauge below that fills with the remaining fraction. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
-  - **Footer:** last-updated info only (`updated <ago> · read-only`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times).
+  - **Footer:** last-updated info only (`updated <ago>`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times).
 - **Detail dialog (`500×540`):** one section per provider with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
 
 ## Data sources & privacy

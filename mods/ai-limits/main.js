@@ -551,7 +551,7 @@ export default class AiLimits extends View {
       // No aggregate worst-window badge/countdown here — the per-provider rows
       // carry remaining % and gauges, and reset times live in the detail dialog.
       footer = h_flex().pt(2).items_center().text_size(11)
-        .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)} · read-only`));
+        .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)}`));
     }
 
     const bodyContent = providers.length
@@ -682,7 +682,7 @@ export default class AiLimits extends View {
       // footer
       .child(h_flex().items_center().pt(10)
         .child(div().flex_1().text_size(10).text_color(t.dim).truncate()
-          .child(s ? `updated ${agoLabel(s.ts)} · read-only credential discovery` : ""))
+          .child(s ? `updated ${agoLabel(s.ts)}` : ""))
         .child(this.button(t, "ail-refresh", "Refresh now", true, (_e, cx) => self.startRefresh(cx), false)));
   }
 
