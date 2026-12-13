@@ -70,7 +70,7 @@ Or paste the link into Herdr's mod manager: `herdr.dev/mods/JeongSoonMin/ai-limi
 ## Features
 
 - **macmon-style sidebar widget** with sparkline history, tone-colored progress tracks and a worst-window badge; responsive width tracking (`on_size_change`)
-- **Detail dialog** (`↗` or click anywhere on the panel) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`
+- **Detail dialog** (`↗` button in the panel header, or via the palette) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`. The panel body itself is not clickable — only the two header buttons (⟳ refresh / ↗ detail) respond to clicks.
 - **Command palette entry** — "AI usage limits" (searchable with Korean keywords too: 한도/구독/쿼터)
 - **Restart-proof cache** — status + sparkline history mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
 - Graceful degradation per provider: not signed in / API-key mode / CLI missing / endpoint errors each get their own state and hint text

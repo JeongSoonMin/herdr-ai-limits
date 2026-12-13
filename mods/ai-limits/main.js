@@ -578,13 +578,13 @@ export default class AiLimits extends View {
       .id("ai-limits-root")
       .size_full()
       .min_h(0)
-      .cursor_pointer()
+      // Panel body is deliberately NOT clickable — only the two header
+      // buttons (⟳ refresh / ↗ detail) carry click actions.
       .on_size_change((size, cx) => {
         const zoom = settings().zoom || 1;
         const w = Math.round(size.width / zoom);
         if (w > 0 && Math.abs(w - (this.measuredWidth ?? 0)) >= 2) { this.measuredWidth = w; cx.notify(); }
       })
-      .on_click(() => this.openDetail())
       .child(header)
       .child(v_flex().id("ai-limits-body").flex_1().min_h(0).px(12).pb(8).gap(7).overflow_y_scrollbar().mode("hover")
         .children(bodyContent));
