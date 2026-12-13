@@ -597,7 +597,10 @@ export default class AiLimits extends View {
   barRow(t, idSeed, label, w) {
     const pct = w?.pct ?? null;
     const color = levelColor(t, pct);
-    const fillW = this.barsW > 0 ? Math.max(2, Math.round((this.barsW * (pct ?? 0)) / 100)) : 0;
+    const mw = this.measuredWidth ?? 0;
+    const trackPx = this.barsW > 0 ? this.barsW
+      : (mw >= 124 ? Math.min(420, Math.max(100, Math.round(mw - 24))) : 0);
+    const fillW = trackPx > 0 && pct != null ? Math.max(2, Math.round((trackPx * pct) / 100)) : 0;
     return v_flex()
       .gap(4)
       .py(7)
