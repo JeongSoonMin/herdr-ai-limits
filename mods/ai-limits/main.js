@@ -527,15 +527,6 @@ export default class AiLimits extends View {
   renderChip(t) {
     const s = this.s;
     const providers = s?.providers ?? [];
-    // Worst window across all providers drives the header badge + footer.
-    let worst = null;
-    for (const p of providers) {
-      for (const w of p.windows ?? []) if (!worst || w.pct > worst.w.pct) worst = { p, w };
-    }
-    const muted = t.muted ?? t.dim;
-    const badgeColor = s && worst ? pctTone(t, worst.w.pct, muted) : muted;
-    const badgeRem = worst ? clampN(0, 100, 100 - worst.w.pct) : null;
-    const badge = !s ? "…" : worst ? `${worst.p.label ?? worst.p.id} ${fmtPct(badgeRem)}` : "no data";
 
     const header = h_flex()
       .h(30)
@@ -548,26 +539,19 @@ export default class AiLimits extends View {
       .text_size(11.5)
       .font_medium()
       .text_color(t.dim)
-      .child(h_flex().id("ai-limits-title").gap(6).items_center()
+      .child(h_flex().id("ai-limits-title").items_center()
         .tooltip("AI usage limits · Claude / Codex / Antigravity · polls every 60s")
-        .child("AI limits")
-        .child(div().text_size(11).text_color(badgeColor).child(badge)))
+        .child("AI limits"))
       .child(h_flex().gap(2).items_center()
         .child(this.actionButton(t, "ail-refresh-chip", "⟳", "Refresh now", (_e, cx) => this.startRefresh(cx)))
         .child(this.actionButton(t, "ail-popout", "↗", "Open AI limits detail", () => this.openDetail())));
 
     let footer = null;
     if (s) {
-      let rightSide = null;
-      if (worst) {
-        rightSide = h_flex().flex_none().gap(4).items_center()
-          .child(div().text_color(pctTone(t, worst.w.pct, providerBase(t, worst.p.id))).truncate().child(`${worst.p.label ?? worst.p.id} ${fmtPct(clampN(0, 100, 100 - worst.w.pct))}`))
-          .child(div().text_color(t.dim).child("/"))
-          .child(div().text_color(t.dim).truncate().child(fmtReset(worst.w.resetAt)));
-      }
-      footer = h_flex().pt(2).items_center().justify_between().text_size(11)
-        .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)} · read-only`))
-        .when(Boolean(rightSide), (el) => el.child(rightSide));
+      // No aggregate worst-window badge/countdown here — the per-provider rows
+      // carry remaining % and gauges, and reset times live in the detail dialog.
+      footer = h_flex().pt(2).items_center().text_size(11)
+        .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)} · read-only`));
     }
 
     const bodyContent = providers.length

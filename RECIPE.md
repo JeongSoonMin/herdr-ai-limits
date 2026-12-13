@@ -7,9 +7,9 @@ A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chi
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header (`30px`):** `AI limits` title + a badge with the tightest window's full provider name + remaining percent (tone still keyed to usage: amber at ≥75% used, red at ≥90%), and two right-aligned controls: `⟳` refresh-now and `↗` pop-out detail dialog.
+  - **Header (`30px`):** `AI limits` title (tooltip lists the providers and the 60s poll interval) and two right-aligned controls: `⟳` refresh-now and `↗` pop-out detail dialog. No aggregate badge next to the title — it was removed as redundant.
   - **Metric rows (full names):** muted provider label (`Claude Code` / `Codex` / `Antigravity`, truncated), right-aligned **remaining** percent colored by usage severity via the provider base tone (Claude blue `ansi4`, Codex violet `ansi5`, Antigravity green `ansi2`; shifting to `ansi3` at ≥75% used and `ansi1` at ≥90%), and a `4px` rounded gauge below that fills with the remaining fraction, sized dynamically to the measured panel width. Providers without numbers still render their row with a dim `–` value; hover shows the state text (`API-key mode — no subscription limits`, `Not signed in`, CLI missing, or the error).
-  - **Bottom summary row:** `updated <ago> · read-only` on the left; tightest window's remaining percent + local-time reset countdown (e.g. `Antigravity 0% / resets 18:36 · in 70h 55m`) on the right, tone-colored like the badge.
+  - **Bottom summary row:** `updated <ago> · read-only` only. The former worst-window percent + reset countdown on the right were removed as redundant — each provider's remaining % is already on its own row and reset times live in the detail dialog.
 - **Detail dialog (`500×540`, opens via the `↗` header button or the palette):** header + one scrollable section per provider — status line (plan / API-key mode / not signed in), remaining-percent bar rows (gauges fill by remaining) with reset countdowns for each quota window, guidance text when there is no data (`claude auth login`, install + `codex login`, `agy login`, AI Studio note for API-key Antigravity sign-ins) — and a footer with last-updated info and a `Refresh now` button. The panel body is not clickable; only the ⟳ and ↗ header buttons carry click actions.
 - **Loading state:** before the first poll finishes, rows are replaced by a single dim "Looking up Claude / Codex / Antigravity…" line; data older than 10 minutes is marked stale ("no recent data").
 
@@ -42,7 +42,7 @@ A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chi
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/ai-limits` exits `0`; `herdr-app status` reports `"errors": []`.
-- With at least one provider signed in, the sidebar shows `AI limits` with per-provider rows: live used-percent + filled track for data-bearing providers, dim dash rows with correct state text otherwise; the badge/footer show the tightest window with its reset countdown.
+- With at least one provider signed in, the sidebar shows `AI limits` with full-name per-provider rows (remaining % + gauge) for data-bearing providers and dim dash rows with correct state text otherwise; the footer carries only last-updated info — no aggregate badge anywhere in the chip.
 - Sparklines grow each 60s poll and survive an app restart (values reappear from the disk cache).
 - `↗` header button opens the dialog: per-provider sections with bars, guidance or error text matching each provider's actual state, and a working `Refresh now`. Clicking the panel body does nothing — only ⟳ (refresh) and ↗ (detail) are interactive.
 - Signing out of a provider flips its row to the guidance state within one poll cycle; an expired Codex token shows the "run codex once" hint instead of numbers.

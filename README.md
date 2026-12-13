@@ -7,9 +7,9 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header:** `AI limits` title + badge with the tightest window across providers (e.g. `AG 99%`, colored amber at ≥75% / red at ≥90%), and two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
+  - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
   - **Metric rows (full names):** muted provider label, right-aligned **remaining** percent (tone-colored by usage severity), and a thin gauge below that fills with the remaining fraction. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
-  - **Footer:** last-updated info on the left; tightest window's percent + local-time reset countdown on the right.
+  - **Footer:** last-updated info only (`updated <ago> · read-only`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times).
 - **Detail dialog (`500×540`):** one section per provider with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
 
 ## Data sources & privacy
@@ -69,7 +69,7 @@ Or paste the link into Herdr's mod manager: `herdr.dev/mods/JeongSoonMin/ai-limi
 
 ## Features
 
-- **macmon-style sidebar widget** with sparkline history, tone-colored progress tracks and a worst-window badge; responsive width tracking (`on_size_change`)
+- **macmon-style sidebar widget:** full-name provider rows with tone-colored remaining % over thin gauges that fill by remaining; responsive width tracking (`on_size_change`); header keeps ⟳ refresh / ↗ detail buttons
 - **Detail dialog** (`↗` button in the panel header, or via the palette) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`. The panel body itself is not clickable — only the two header buttons (⟳ refresh / ↗ detail) respond to clicks.
 - **Command palette entry** — "AI usage limits" (searchable with Korean keywords too: 한도/구독/쿼터)
 - **Restart-proof cache** — status + sparkline history mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
