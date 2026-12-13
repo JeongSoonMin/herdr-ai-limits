@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "AI usage limits",
+      "command": "mod.open",
+      "args": {
+        "name": "ai-limits"
+      },
+      "words": "claude codex antigravity agy ai limits usage 한도 세션 주간 session weekly quota rate anthropic openai chatgpt google gemini subscription 구독 제한 쿼터"
+    }
+  ]
+}

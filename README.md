@@ -1,0 +1,82 @@
+# herdr-ai-limits
+
+AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Claude Code, OpenAI Codex and Google Antigravity** quotas in one macmon-style chip (sparklines + progress tracks), plus a detail dialog.
+
+![AI limits](preview.png)
+
+## What you see
+
+- **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
+  - **Header:** `AI limits` title + badge with the tightest window across providers (e.g. `AG 99%`, colored amber at ≥75% / red at ≥90%), and two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
+  - **Metric rows (`CL`, `CX`, `AG`):** provider code label, 16-sample sparkline history, right-aligned used-percent (tone-colored), and a thin progress track sized to the panel width. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
+  - **Footer:** last-updated info on the left; tightest window's percent + local-time reset countdown on the right.
+- **Detail dialog (`500×540`):** one section per provider with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
+
+## Data sources & privacy
+
+| Provider | Usage data comes from | Credentials discovered from (read-only) |
+|---|---|---|
+| Claude Code | undocumented `GET api.anthropic.com/api/oauth/usage` (requires a `claude-code` User-Agent; other UAs get rate-limited) | `~/.claude/.credentials.json` or macOS Keychain (`Claude Code-credentials`, `Claude Code`) |
+| Codex | undocumented `GET chatgpt.com/backend-api/wham/usage` | `~/.codex/auth.json` or macOS Keychain (`Codex Auth`) |
+| Antigravity | official `agy usage --json` CLI (v1.5.22+) | Google account sign-in via `agy login` |
+
+- **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
+- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. Sparkline history (last 16 samples: percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads.
+- No analytics or telemetry — outbound requests go only to the Anthropic / OpenAI endpoints above plus whatever the local `agy` CLI does internally.
+
+## Prerequisites (each provider optional)
+
+The mod renders whatever is signed in; providers without credentials show a guidance row instead of numbers.
+
+- **Claude Code** — installed and signed in with your claude.ai subscription (`claude auth login`). An API-key-only setup shows "API key mode" (pay-per-token, no subscription limits exist).
+- **Codex** — Codex CLI installed and signed in via `codex login` (ChatGPT plan).
+- **Antigravity** — `agy` v1.5.22+ signed in with a Google account (`agy login`). Gemini-API-key sign-ins cannot read quotas; the panel points you to AI Studio instead.
+
+## Quick Install (via Herdr Agent)
+
+Ask your agent inside Herdr:
+
+> Read `~/.config/herdr-app/AGENTS.md`, then install `https://github.com/JeongSoonMin/herdr-ai-limits` using its `RECIPE.md`.
+
+Or paste the link into Herdr's mod manager: `herdr.dev/mods/JeongSoonMin/ai-limits` (GitHub URLs work too).
+
+## Manual Installation
+
+1. Copy `mods/ai-limits/` into `~/.config/herdr-app/mods/ai-limits/`.
+2. Check your active layout (`herdr-app status`). If you already use a personal layout, edit it directly in step 3. Only if you are on a shipped read-only layout (`main`, etc.), clone it once first (Herdr overwrites shipped layouts on start):
+   ```sh
+   herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
+   ```
+3. In your active personal layout file, append the `ai-limits` block inside `sidebar-lists` (`children`) — e.g. right after `agents`:
+   ```json
+   {
+     "id": "ai-limits",
+     "type": "block",
+     "content": {
+       "mod": "ai-limits"
+     },
+     "size": {
+       "px": 196
+     },
+     "min": 84,
+     "max": 360
+   }
+   ```
+4. Verify:
+   ```sh
+   herdr-app check ~/.config/herdr-app/mods/ai-limits
+   ```
+
+## Features
+
+- **macmon-style sidebar widget** with sparkline history, tone-colored progress tracks and a worst-window badge; responsive width tracking (`on_size_change`)
+- **Detail dialog** (`↗` or click anywhere on the panel) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`
+- **Command palette entry** — "AI usage limits" (searchable with Korean keywords too: 한도/구독/쿼터)
+- **Restart-proof cache** — status + sparkline history mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
+- Graceful degradation per provider: not signed in / API-key mode / CLI missing / endpoint errors each get their own state and hint text
+
+## Credits & License
+
+- Sidebar design language follows the `herdr-macmon` template (header + sparkline metric rows + tone colors).
+- The Anthropic and OpenAI usage endpoints are undocumented and may change without notice; Antigravity uses Google's official CLI output.
+- Licensed under the [MIT License](LICENSE).
