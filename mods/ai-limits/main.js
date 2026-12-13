@@ -61,7 +61,6 @@ function providerBase(t, id) {
   return t.ansi2 ?? t.done ?? t.foreground;                          // green
 }
 
-const PROVIDER_CODES = { claude: "CL", codex: "CX", antigravity: "AG" };
 const MAX_HIST = 16; // sparkline samples per provider (macmon sidebar uses 16)
 
 function pushHist(hist, id, pct) {
@@ -376,7 +375,7 @@ function agoLabel(ts) {
 function statusLine(p, t) {
   if (!p) return "";
   if (p.status === "ok" && p.windows.length) {
-    const ws = p.windows.map((w) => `${w.short} ${fmtPct(w.pct)}${w.resetAt ? ` (${fmtReset(w.resetAt).replace("resets ", "")})` : ""}`).join(" · ");
+    const ws = p.windows.map((w) => `${w.short} ${fmtPct(w.pct == null ? null : clampN(0, 100, 100 - w.pct))}${w.resetAt ? ` (${fmtReset(w.resetAt).replace("resets ", "")})` : ""}`).join(" · ");
     return `${p.label}: ${ws}`;
   }
   if (p.err) return `${p.label}: ${p.err}`;
@@ -503,26 +502,24 @@ export default class AiLimits extends View {
       .child(label);
   }
 
-  // macmon metricRow equivalent: provider code + history sparkline + tone-
-  // colored percent over a thin track bar. Providers without numbers still
-  // render a dim dash row so CL/CX/AG always align like CPU/GPU/RAM.
+  // Sidebar row per provider: full name + REMAINING percent (tone still keys
+  // off usage severity), with a thin gauge below that fills by remaining.
   chipMetricRow(t, p) {
     const w = (p.windows ?? [])[0] ?? null;
     const pct = w?.pct ?? null;
     const base = providerBase(t, p.id);
     const color = pct == null ? t.muted ?? t.dim : pctTone(t, pct, base);
     const trackPx = clampN(100, 420, Math.round(this.measuredWidth ?? 244) - 24);
-    const fillPx = pct == null || pct <= 0 ? 0 : clampN(2, trackPx, Math.round((trackPx * pct) / 100));
+    const rem = pct == null ? null : clampN(0, 100, 100 - pct);
+    const fillPx = rem == null || rem <= 0 ? 0 : clampN(2, trackPx, Math.round((trackPx * rem) / 100));
     return v_flex()
       .id(`ail-metric-${p.id}`)
       .gap(3)
       .tooltip(statusLine(p))
       .child(h_flex().items_center().justify_between().gap(6)
-        .child(h_flex().items_center().gap(6)
-          .child(div().w(28).text_size(11.5).font_medium().text_color(t.muted ?? t.dim).child(PROVIDER_CODES[p.id] ?? p.label))
-          .child(this.sparkline(t, (this.s?.hist ?? {})[p.id], color, MAX_HIST)))
+        .child(div().text_size(11.5).font_medium().text_color(t.muted ?? t.dim).truncate().child(p.label ?? p.id))
         .child(div().text_size(11.5).font_medium().text_color(color)
-          .child(pct == null ? "–" : `${Math.round(pct)}%`)))
+          .child(fmtPct(rem))))
       .child(h_flex().w(trackPx).h(4).rounded(2).bg(t.hover).overflow_hidden()
         .when(fillPx > 0, (el) => el.child(div().w(fillPx).h(4).rounded(2).bg(color))));
   }
@@ -537,7 +534,8 @@ export default class AiLimits extends View {
     }
     const muted = t.muted ?? t.dim;
     const badgeColor = s && worst ? pctTone(t, worst.w.pct, muted) : muted;
-    const badge = !s ? "…" : worst ? `${PROVIDER_CODES[worst.p.id] ?? worst.p.label} ${Math.round(worst.w.pct)}%` : "no data";
+    const badgeRem = worst ? clampN(0, 100, 100 - worst.w.pct) : null;
+    const badge = !s ? "…" : worst ? `${worst.p.label ?? worst.p.id} ${fmtPct(badgeRem)}` : "no data";
 
     const header = h_flex()
       .h(30)
@@ -563,7 +561,7 @@ export default class AiLimits extends View {
       let rightSide = null;
       if (worst) {
         rightSide = h_flex().flex_none().gap(4).items_center()
-          .child(div().text_color(pctTone(t, worst.w.pct, providerBase(t, worst.p.id))).child(`${PROVIDER_CODES[worst.p.id] ?? worst.p.label} ${fmtPct(worst.w.pct)}`))
+          .child(div().text_color(pctTone(t, worst.w.pct, providerBase(t, worst.p.id))).truncate().child(`${worst.p.label ?? worst.p.id} ${fmtPct(clampN(0, 100, 100 - worst.w.pct))}`))
           .child(div().text_color(t.dim).child("/"))
           .child(div().text_color(t.dim).truncate().child(fmtReset(worst.w.resetAt)));
       }
@@ -597,16 +595,17 @@ export default class AiLimits extends View {
   barRow(t, idSeed, label, w) {
     const pct = w?.pct ?? null;
     const color = levelColor(t, pct);
+    const rem = pct == null ? null : clampN(0, 100, 100 - pct);
     const mw = this.measuredWidth ?? 0;
     const trackPx = this.barsW > 0 ? this.barsW
       : (mw >= 124 ? Math.min(420, Math.max(100, Math.round(mw - 24))) : 0);
-    const fillW = trackPx > 0 && pct != null ? Math.max(2, Math.round((trackPx * pct) / 100)) : 0;
+    const fillW = trackPx > 0 && rem != null && rem > 0 ? Math.max(2, Math.round((trackPx * rem) / 100)) : 0;
     return v_flex()
       .gap(4)
       .py(7)
       .child(h_flex().items_center().justify_between()
         .child(div().text_size(12).font_medium().truncate().child(label))
-        .child(div().text_size(12).font_semibold().text_color(color).child(fmtPct(pct))))
+        .child(div().text_size(12).font_semibold().text_color(color).child(fmtPct(rem))))
       .child(div().id(idSeed).on_size_change((sz, cx) => { const wpx = Math.round(sz.width); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
         .h(7).rounded(4).bg(t.raised)
         .child(div().h(7).rounded(4).w(fillW).bg(color)))

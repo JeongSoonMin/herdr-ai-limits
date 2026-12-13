@@ -1,16 +1,16 @@
 # AI limits
 
-A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chip showing **Claude Code**, **Codex** and **Antigravity** limits side by side (sparkline history + progress tracks), plus a detail dialog with per-window bars, reset countdowns and sign-in guidance.
+A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chip showing **Claude Code**, **Codex** and **Antigravity** quotas side by side — full-name rows showing remaining percent over thin gauges — plus a detail dialog with per-window bars, reset countdowns and sign-in guidance.
 
 ![AI limits](preview.png)
 
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header (`30px`):** `AI limits` title + a badge showing the tightest window across all providers (e.g. `AG 99%`; amber at ≥75%, red at ≥90%), and two right-aligned controls: `⟳` refresh-now and `↗` pop-out detail dialog.
-  - **Metric rows (`CL`, `CX`, `AG`):** provider code label (`28px`, muted), a 16-sample mini vertical sparkline (`2px` bars up to `11px` tall, older samples at 55% opacity), right-aligned used-percent colored per provider base (Claude blue `ansi4`, Codex violet `ansi5`, Antigravity green `ansi2`; shifting to `ansi3` at ≥75% and `ansi1` at ≥90%), and a `4px` rounded progress track sized dynamically to the measured panel width. Providers without numbers still render their row with a dim `–` value; hover shows the state text (`API-key mode — no subscription limits`, `Not signed in`, CLI missing, or the error).
-  - **Bottom summary row:** `updated <ago> · read-only` on the left; tightest window's percent + local-time reset countdown (e.g. `AG 99% / resets 18:36 · in 79h 4m`) on the right, tone-colored like the badge.
-- **Detail dialog (`500×540`, opens via `↗`, a panel click, or the palette):** header + one scrollable section per provider — status line (plan / API-key mode / not signed in), used-percent bar rows with reset countdowns for each quota window, guidance text when there is no data (`claude auth login`, install + `codex login`, `agy login`, AI Studio note for API-key Antigravity sign-ins) — and a footer with last-updated info and a `Refresh now` button.
+  - **Header (`30px`):** `AI limits` title + a badge with the tightest window's full provider name + remaining percent (tone still keyed to usage: amber at ≥75% used, red at ≥90%), and two right-aligned controls: `⟳` refresh-now and `↗` pop-out detail dialog.
+  - **Metric rows (full names):** muted provider label (`Claude Code` / `Codex` / `Antigravity`, truncated), right-aligned **remaining** percent colored by usage severity via the provider base tone (Claude blue `ansi4`, Codex violet `ansi5`, Antigravity green `ansi2`; shifting to `ansi3` at ≥75% used and `ansi1` at ≥90%), and a `4px` rounded gauge below that fills with the remaining fraction, sized dynamically to the measured panel width. Providers without numbers still render their row with a dim `–` value; hover shows the state text (`API-key mode — no subscription limits`, `Not signed in`, CLI missing, or the error).
+  - **Bottom summary row:** `updated <ago> · read-only` on the left; tightest window's remaining percent + local-time reset countdown (e.g. `Antigravity 0% / resets 18:36 · in 70h 55m`) on the right, tone-colored like the badge.
+- **Detail dialog (`500×540`, opens via `↗`, a panel click, or the palette):** header + one scrollable section per provider — status line (plan / API-key mode / not signed in), remaining-percent bar rows (gauges fill by remaining) with reset countdowns for each quota window, guidance text when there is no data (`claude auth login`, install + `codex login`, `agy login`, AI Studio note for API-key Antigravity sign-ins) — and a footer with last-updated info and a `Refresh now` button.
 - **Loading state:** before the first poll finishes, rows are replaced by a single dim "Looking up Claude / Codex / Antigravity…" line; data older than 10 minutes is marked stale ("no recent data").
 
 ## How it behaves

@@ -1,6 +1,6 @@
 # herdr-ai-limits
 
-AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Claude Code, OpenAI Codex and Google Antigravity** quotas in one macmon-style chip (sparklines + progress tracks), plus a detail dialog.
+AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Claude Code, OpenAI Codex and Google Antigravity** quotas in one macmon-style chip (full-name rows with remaining-% gauges), plus a detail dialog.
 
 ![AI limits](preview.png)
 
@@ -8,7 +8,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
   - **Header:** `AI limits` title + badge with the tightest window across providers (e.g. `AG 99%`, colored amber at ≥75% / red at ≥90%), and two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
-  - **Metric rows (`CL`, `CX`, `AG`):** provider code label, 16-sample sparkline history, right-aligned used-percent (tone-colored), and a thin progress track sized to the panel width. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
+  - **Metric rows (full names):** muted provider label, right-aligned **remaining** percent (tone-colored by usage severity), and a thin gauge below that fills with the remaining fraction. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
   - **Footer:** last-updated info on the left; tightest window's percent + local-time reset countdown on the right.
 - **Detail dialog (`500×540`):** one section per provider with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
 
