@@ -7,10 +7,10 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`).
+  - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`). The title tooltip lists the providers currently being tracked (`Claude Code / Codex / Antigravity`) plus the 60 s poll interval.
   - **Metric rows (full names):** muted provider label, right-aligned **remaining** percent (tone-colored by usage severity), and a thin gauge below that fills with the remaining fraction. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
-  - **Footer:** last-updated info only (`updated <ago>`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times).
-- **Detail dialog (`500×540`):** one section per provider with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
+  - **Footer:** last-updated info only (`updated <ago>`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times). A paused provider gets no row at all — no dim "paused" placeholder.
+- **Detail dialog (`500×540`):** header, then one section per provider — each section header carries the provider name plus an `On`/`Off` switch — with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
 
 ## Data sources & privacy
 
@@ -20,8 +20,8 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 | Codex | undocumented `GET chatgpt.com/backend-api/wham/usage` | `~/.codex/auth.json` or macOS Keychain (`Codex Auth`) |
 | Antigravity | official `agy usage --json` CLI (v1.5.22+) | Google account sign-in via `agy login` |
 
-- **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
-- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads.
+- **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. Provider on/off flags are plain booleans stored next to the status snapshot; they never carry token material. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
+- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads. Only **tracked** providers are polled — a switched-off one is not contacted at all.
 - No analytics or telemetry — outbound requests go only to the Anthropic / OpenAI endpoints above plus whatever the local `agy` CLI does internally.
 
 ## Prerequisites (each provider optional)
@@ -70,10 +70,15 @@ Or paste the link into Herdr's mod manager: `herdr.dev/mods/JeongSoonMin/ai-limi
 ## Features
 
 - **macmon-style sidebar widget:** full-name provider rows with tone-colored remaining % over thin gauges that fill by remaining; responsive width tracking (`on_size_change`); header keeps ⟳ refresh / ↗ detail buttons
-- **Detail dialog** (`↗` button in the panel header, or via the palette) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`. The panel body itself is not clickable — only the two header buttons (⟳ refresh / ↗ detail) respond to clicks.
+- **Detail dialog** (`↗` button in the panel header, or via the palette) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`. The panel body itself is not clickable — only the two header buttons (⟳ refresh / ↗ detail) respond to clicks; the section-header `On`/`Off` switches are their own buttons.
+- **Per-provider tracking switch** — every provider can be paused or resumed from the `On`/`Off` switch in its section header (always in the same place, next to the name). Pausing drops its row from the sidebar, stops its lookups (no request, no `agy` run, no keychain probe) and removes its numbers from the snapshot; resuming refetches that provider immediately. The paused section keeps its header (with a paused note and no bars) so the switch stays reachable.
 - **Command palette entry** — "AI usage limits" (searchable with Korean keywords too: 한도/구독/쿼터)
 - **Restart-proof cache** — status snapshot mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
 - Graceful degradation per provider: not signed in / API-key mode / CLI missing / endpoint errors each get their own state and hint text
+
+### Tracking a provider
+
+Switches are stored as booleans in `data/ai-limits/prefs.json` (`{"claude":true,"codex":false,"antigravity":true}`) under the app-data home and mirrored through Herdr's shared store, so flipping one updates the sidebar copy at once (and the choice outlives a restart). Only booleans are ever read back — a missing, partial or malformed value falls back to "on" per provider instead of muting one. A paused provider keeps its section header (with a one-line "paused" explanation and no bars), so turning it back on is one click and its numbers are refetched immediately rather than resurrected from the cache.
 
 ## Credits & License
 

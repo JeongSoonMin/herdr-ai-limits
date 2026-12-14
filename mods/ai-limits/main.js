@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, home, openOverlay, props, readTextFile, settings, theme, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, home, openOverlay, props, readTextFile, settings, setShared, shared, theme, window, writeTextFile } from "herdr";
 
 // AI coding-agent usage limits for Claude Code, OpenAI Codex and Google
 // Antigravity in one sidebar chip + detail dialog. Everything is READ-ONLY:
@@ -25,12 +25,104 @@ const CODEX_HOST = "chatgpt.com";
 const CODEX_USAGE_PATH = "/backend-api/wham/usage";
 const POLL_MS = 60_000;          // gentle: usage moves with activity, not ms-by-ms
 const STALE_AFTER = 10 * 60_000; // numbers older than this get a "stale" mark
+const PREFS_KEY = "ai-limits.enabled"; // shared-store key, mirrored in data/ai-limits/prefs.json
+
+/** @type {Record<string, string>} */
+const LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+// registry order; also the row order in the dialog's provider switches
+const ALL_IDS = ["claude", "codex", "antigravity"];
 
 let UA_CACHE = null;      // module scope: one `claude --version` per source version
 let lastStatus = null;    // module mirror so hot-reloaded copies render instantly
 let dataFile = null;
 try { dataFile = `${appHome()}/data/ai-limits/status.json`; } catch { /* no app home */ }
+let prefsFile = null;
+try { prefsFile = `${appHome()}/data/ai-limits/prefs.json`; } catch { /* no app home */ }
 let lastWritten = null;   // CAS expected content for writeTextFile
+let prefsLast = null;     // same CAS guard, for prefs.json
+
+// --- provider on/off ("check this one or not") -------------------------------
+// Two stores, same rule as agent-notify's prefs: the shared store so the sidebar
+// chip and the dialog re-render the instant a switch flips, and prefs.json so a
+// toggle survives a restart (the shared store has had keys drop under
+// concurrent writes in this app). Only booleans for the three known ids are
+// trusted; anything else is ignored instead of coerced, so a mangled key can
+// never silently mute a provider.
+
+/** @type {Record<string, boolean>} */
+let prefs = { claude: true, codex: true, antigravity: true }; // all on until hydrated
+
+// Only booleans for the three known ids count; partial maps are merged key by
+// key against the disk backup, so a mangled or stale key can never silently
+// mute a provider (an entry under an unknown key is ignored outright).
+const sanitizePrefs = (v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  let known = 0;
+  for (const id of ALL_IDS) {
+    if (typeof v[id] === "boolean") { out[id] = v[id]; known += 1; }
+  }
+  return known ? out : null;
+};
+
+const prefsBlob = () => ({
+  claude: prefs.claude !== false,
+  codex: prefs.codex !== false,
+  antigravity: prefs.antigravity !== false,
+});
+
+function savePrefs(next) {
+  prefs = { ...next };
+  setShared(PREFS_KEY, prefsBlob());
+  if (!prefsFile) return;
+  const text = JSON.stringify(prefsBlob(), null, 1);
+  Promise.resolve()
+    .then(() => writeTextFile(prefsFile, text, prefsLast))
+    .then(() => { prefsLast = text; })
+    .catch(() => {
+      // CAS mismatch (another copy wrote first): resync so the next save matches.
+      readTextFile(prefsFile)
+        .then((cur) => { prefsLast = cur ?? null; })
+        .catch(() => {});
+    });
+}
+
+function setProvider(id, on) {
+  if (!ALL_IDS.includes(id)) return;
+  savePrefs({ ...prefs, [id]: on });
+}
+
+// Startup hydration: shared store first per key, disk backup fills the gaps.
+async function hydratePrefs(cx) {
+  let store = null;
+  try { store = sanitizePrefs(shared(PREFS_KEY)); } catch { /* store unavailable */ }
+  let file = null;
+  if (prefsFile) {
+    try {
+      const t = await readTextFile(prefsFile);
+      prefsLast = t ?? null; // CAS expectation for the next write
+      if (t) file = sanitizePrefs(JSON.parse(t));
+    } catch { /* no backup yet */ }
+  }
+  if (!store && !file) return;
+  /** @type {Record<string, boolean>} */
+  const next = {};
+  for (const id of ALL_IDS) {
+    const v = store?.[id] ?? file?.[id];
+    next[id] = typeof v === "boolean" ? v : true;
+  }
+  if (JSON.stringify(next) === JSON.stringify(prefs)) return;
+  prefs = next;
+  try { cx.notify(); } catch { /* view gone */ }
+}
+
+// The sidebar shows only tracked providers; a paused one drops out of the chip.
+function trackedProviders(status) {
+  const list = status?.providers;
+  if (!Array.isArray(list)) return [];
+  return list.filter((p) => p && prefs[p.id] !== false);
+}
 
 function persist(st) {
   if (!dataFile) return;
@@ -391,6 +483,18 @@ function statusLine(p, t) {
   return `${p.label}: ${hints[p.status] ?? p.status}`;
 }
 
+// --- provider registry -----------------------------------------------------
+
+// One entry per provider: the render label, the state probe, and the id the
+// prefs switch file is keyed by. A provider whose id is `false` in `prefs` is
+// not probed by refresh() and drops out of the sidebar chip; its section still
+// renders (paused) so the switch stays reachable.
+const PROVIDERS = [
+  { id: "claude", label: LABELS.claude, run: claudeState },
+  { id: "codex", label: LABELS.codex, run: codexState },
+  { id: "antigravity", label: LABELS.antigravity, run: agyState },
+];
+
 // --- the mod -------------------------------------------------------------------
 
 export default class AiLimits extends View {
@@ -400,6 +504,9 @@ export default class AiLimits extends View {
     this.s = lastStatus; // instant render from the module mirror
     this.barsW = 0;      // measured width for progress-bar fills
     if (checking()) return;
+
+    // Restore the per-provider switches before anything renders from disk.
+    cx.spawn(async (pcx) => { await hydratePrefs(pcx); });
 
     // Disk backup survives restarts/hot reloads when the mirror is empty.
     if (!this.s && dataFile) {
@@ -445,22 +552,45 @@ export default class AiLimits extends View {
     });
   }
 
-  async refresh() {
-    // Providers are independent: fetch all three concurrently, each failure-isolated.
-    const [cl, cx2, ag] = await Promise.all([
-      claudeState().catch((e) => ({ id: "claude", label: "Claude Code", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
-      codexState().catch((e) => ({ id: "codex", label: "Codex", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
-      agyState().catch((e) => ({ id: "antigravity", label: "Antigravity", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
-    ]);
-    const next = { ts: Date.now(), providers: [cl, cx2, ag] };
+  async refresh(only = null) {
+    // Only tracked providers are looked up: a provider switched off is not
+    // probed at all (no API call, no `agy` run, no keychain prompt) and its
+    // previous numbers are dropped from the snapshot. Entries for providers
+    // with an in-flight refresh are kept unchanged so a single-provider toggle
+    // cannot blank the other rows.
+    const on = ALL_IDS.filter((id) => prefs[id] !== false);
+    const ids = (only ?? on).filter((id) => on.includes(id));
+    const results = new Map();
+    await Promise.all(ids.map(async (id) => {
+      const def = PROVIDERS.find((p) => p.id === id);
+      try {
+        results.set(id, await def.run());
+      } catch (e) {
+        results.set(id, {
+          id, label: def.label, status: "error", accountText: "", source: null,
+          err: redact(String(e?.message ?? e)).slice(0, 120), windows: [],
+        });
+      }
+    }));
+
+    const prev = new Map((this.s?.providers ?? []).map((p) => [p.id, p]));
+    const providers = [];
+    for (const def of PROVIDERS) {
+      if (prefs[def.id] === false) continue;
+      const fresh = results.get(def.id);
+      const old = prev.get(def.id);
+      if (fresh) providers.push(fresh);
+      else if (old) providers.push({ ...old });
+    }
+    const next = { ts: Date.now(), providers };
     this.s = next;
     lastStatus = next;
     persist(next);
   }
 
-  startRefresh(cx) {
+  startRefresh(cx, ids = null) {
     // The click's sync cx only lives for this frame; the task owns its own.
-    cx.spawn(async (acx) => { await this.refresh(); try { acx.notify(); } catch {} });
+    cx.spawn(async (acx) => { await this.refresh(ids); try { acx.notify(); } catch {} });
   }
 
   openDetail() {
@@ -512,7 +642,16 @@ export default class AiLimits extends View {
 
   renderChip(t) {
     const s = this.s;
-    const providers = s?.providers ?? [];
+    // Paused providers disappear from the chip entirely — that is a property
+    // of their switch, not of whether a snapshot happened to contain them.
+    const providers = trackedProviders(s);
+    const trackedIds = ALL_IDS.filter((id) => prefs[id] !== false);
+    let titleTip = `AI usage limits · ${ALL_IDS.map((id) => LABELS[id]).join(" / ")} · polls every 60s`;
+    if (trackedIds.length < ALL_IDS.length) {
+      titleTip = trackedIds.length
+        ? `AI usage limits · showing ${trackedIds.map((id) => LABELS[id]).join(" / ")} · polls every 60s`
+        : "AI usage limits · every provider is paused · polls every 60s";
+    }
 
     const header = h_flex()
       .h(30)
@@ -526,7 +665,7 @@ export default class AiLimits extends View {
       .font_medium()
       .text_color(t.dim)
       .child(h_flex().id("ai-limits-title").items_center()
-        .tooltip("AI usage limits · Claude / Codex / Antigravity · polls every 60s")
+        .tooltip(titleTip)
         .child("AI limits"))
       .child(h_flex().gap(2).items_center()
         .child(this.actionButton(t, "ail-refresh-chip", "⟳", "Refresh now", (_e, cx) => this.startRefresh(cx)))
@@ -540,9 +679,16 @@ export default class AiLimits extends View {
         .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)}`));
     }
 
-    const bodyContent = providers.length
-      ? [...providers.map((p) => this.chipMetricRow(t, p)), ...(footer ? [footer] : [])]
-      : [div().py(6).text_size(11.5).text_color(t.dim).child("Looking up Claude / Codex / Antigravity…")];
+    let bodyContent;
+    if (!s) {
+      bodyContent = [div().py(6).text_size(11.5).text_color(t.dim)
+        .child("Looking up Claude / Codex / Antigravity…")];
+    } else if (!providers.length) {
+      bodyContent = [div().py(6).text_size(11.5).text_color(t.dim)
+        .child("Every provider is paused — open ↗ to choose which quotas to track.")];
+    } else {
+      bodyContent = [...providers.map((p) => this.chipMetricRow(t, p)), ...(footer ? [footer] : [])];
+    }
 
     return v_flex()
       .id("ai-limits-root")
@@ -584,10 +730,15 @@ export default class AiLimits extends View {
       ));
   }
 
-  providerSection(t, idx, p) {
-    const self = this;
+  providerSection(t, idx, entry, def) {
+    const paused = prefs[def.id] === false;
+    const p = entry ?? { id: def.id, label: def.label, status: "pending", windows: [], err: null };
     let statusText = "", statusColor = t.dim;
-    if (p.status === "ok") {
+    if (paused) {
+      statusText = "Paused — quota lookups are off for this provider";
+    } else if (p.status === "pending") {
+      statusText = "Waiting for the first lookup…";
+    } else if (p.status === "ok") {
       statusText = p.accountText || "Signed in";
       statusColor = t.done;
     } else if (p.status === "apikey") {
@@ -617,7 +768,10 @@ export default class AiLimits extends View {
     };
 
     const body = [];
-    if ((p.windows ?? []).length) {
+    if (paused) {
+      body.push(div().py(4).text_size(11).text_color(t.dim)
+        .child("Quota numbers disappear while paused; switching it back on refetches this provider right away."));
+    } else if ((p.windows ?? []).length) {
       p.windows.forEach((w, wi) => body.push(this.barRow(t, `ail-bar-${idx}-${wi}`, w.label, w)));
     } else if (hints[p.id]?.[p.status] || (p.err && p.status !== "unavailable")) {
       const text = hints[p.id]?.[p.status] ?? p.err;
@@ -627,12 +781,46 @@ export default class AiLimits extends View {
     }
 
     return v_flex()
+      .id(`ail-section-${idx}`)
       .gap(2)
       .pb(10)
-      .child(h_flex().items_center().justify_between()
-        .child(div().text_size(13).font_semibold().child(p.label))
-        .child(div().flex_shrink(1).min_w(0).ml(10).text_size(10.5).text_color(statusColor).truncate().child(statusText)))
+      .child(h_flex().items_center().justify_between().gap(10)
+        .child(div().flex_1().min_w(0).text_size(13).font_semibold().truncate().child(def.label))
+        .child(this.togglePill(t, def.id, !paused, (_e, cx) => this.toggleProvider(def.id, cx))))
+      .when(Boolean(statusText), (el) => el.child(div().text_size(10.5).text_color(statusColor).truncate().child(statusText)))
       .children(body);
+  }
+
+  togglePill(t, id, on, action) {
+    const label = LABELS[id] ?? id;
+    return h_flex()
+      .id(`ail-toggle-${id}`)
+      .px(9)
+      .h(22)
+      .items_center()
+      .rounded(6)
+      .border_1()
+      .border_color(on ? t.done : t.input)
+      .bg(on ? t.done : t.raised)
+      .text_color(on ? (t.solid_foreground ?? t.background ?? t.foreground) : t.dim)
+      .text_size(10)
+      .font_medium()
+      .cursor_pointer()
+      .hover((s2) => s2.opacity(0.9))
+      .tooltip(on ? `${label}: checking remaining quota (click to pause)` : `${label}: paused — click to resume checks`)
+      .on_click(action)
+      .child(on ? "On" : "Off");
+  }
+
+  toggleProvider(id, cx) {
+    if (!ALL_IDS.includes(id)) return;
+    const wasOn = prefs[id] !== false;
+    setProvider(id, !wasOn);
+    // setShared re-renders every copy of this mod (sidebar chip included), so
+    // an OFF switch drops the row immediately; notify() covers this view.
+    try { cx?.notify?.(); } catch { /* view gone */ }
+    // Turning one back on wants fresh numbers, not a blank row.
+    if (!wasOn && cx) this.startRefresh(cx, [id]);
   }
 
   renderDetail(t) {
@@ -659,11 +847,14 @@ export default class AiLimits extends View {
         .child(div().flex_1().text_size(14.5).font_semibold().child("AI usage limits"))
         .child(this.button(t, "ail-close", "Close", false, () => { if (p.overlay) closeOverlay(p.overlay); }, true)))
       // sections
-      .child(div().pt(8).flex_1().min_h(0).overflow_y_scrollbar()
+      .child(div().pt(6).flex_1().min_h(0).overflow_y_scrollbar()
         .when(!s, (el) => el.child(
-          div().py(10).text_size(11.5).text_color(t.dim).child("Looking up Claude / Codex / Antigravity auth…"),
+          div().py(4).text_size(11.5).text_color(t.dim).child("Looking up Claude / Codex / Antigravity auth…"),
         ))
-        .when(Boolean(s), (el) => el.children((s.providers ?? []).map((prov, i) => this.providerSection(t, i, prov))))
+        .when(Boolean(s), (el) => el.children(PROVIDERS.map((def, i) => {
+          const entry = (s.providers ?? []).find((p) => p.id === def.id) ?? null;
+          return this.providerSection(t, i, entry, def);
+        })))
       )
       // footer
       .child(h_flex().items_center().pt(10)
