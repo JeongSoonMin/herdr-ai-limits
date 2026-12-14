@@ -21,7 +21,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 | Antigravity | official `agy usage --json` CLI (v1.5.22+) | Google account sign-in via `agy login` |
 
 - **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
-- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. Sparkline history (last 16 samples: percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads.
+- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads.
 - No analytics or telemetry — outbound requests go only to the Anthropic / OpenAI endpoints above plus whatever the local `agy` CLI does internally.
 
 ## Prerequisites (each provider optional)
@@ -72,7 +72,7 @@ Or paste the link into Herdr's mod manager: `herdr.dev/mods/JeongSoonMin/ai-limi
 - **macmon-style sidebar widget:** full-name provider rows with tone-colored remaining % over thin gauges that fill by remaining; responsive width tracking (`on_size_change`); header keeps ⟳ refresh / ↗ detail buttons
 - **Detail dialog** (`↗` button in the panel header, or via the palette) with per-provider sections, reset countdowns in local time, sign-in guidance and manual `Refresh now`. The panel body itself is not clickable — only the two header buttons (⟳ refresh / ↗ detail) respond to clicks.
 - **Command palette entry** — "AI usage limits" (searchable with Korean keywords too: 한도/구독/쿼터)
-- **Restart-proof cache** — status + sparkline history mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
+- **Restart-proof cache** — status snapshot mirrored to disk; stale numbers are marked after 10 minutes without a successful poll
 - Graceful degradation per provider: not signed in / API-key mode / CLI missing / endpoint errors each get their own state and hint text
 
 ## Credits & License

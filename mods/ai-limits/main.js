@@ -9,8 +9,9 @@ import { appHome, checking, closeOverlay, exec, home, openOverlay, props, readTe
 // Data paths per provider:
 //  - Claude:      OAuth access token from ~/.claude/.credentials.json or the
 //                 macOS keychain ("Claude Code-credentials" / "Claude Code"),
-//                 then GET api.anthropic.com/api/oauth/usage via curl with a
-//                 claude-code User-Agent (the endpoint rate-limits other UAs).
+//                 then GET api.anthropic.com/api/oauth/usage with the runtime
+//                 fetch and a claude-code User-Agent (the endpoint rate-limits
+//                 other UAs).
 //  - Codex:       ~/.codex/auth.json tokens.access_token (+ account_id), or the
 //                 keychain item "Codex Auth", then GET chatgpt.com/backend-api/
 //                 wham/usage with Bearer + ChatGPT-Account-Id headers.
@@ -61,15 +62,6 @@ function providerBase(t, id) {
   return t.ansi2 ?? t.done ?? t.foreground;                          // green
 }
 
-const MAX_HIST = 16; // sparkline samples per provider (macmon sidebar uses 16)
-
-function pushHist(hist, id, pct) {
-  const arr = Array.isArray(hist?.[id]) ? hist[id].slice() : [];
-  arr.push(clampN(0, 100, pct));
-  return arr.length > MAX_HIST ? arr.slice(arr.length - MAX_HIST) : arr;
-}
-
-
 async function claudeVersion() {
   if (UA_CACHE) return UA_CACHE;
   let v = "2.1.80";
@@ -86,21 +78,32 @@ async function claudeVersion() {
 
 function num(x) { return typeof x === "number" && isFinite(x) ? x : null; }
 
-async function curlJson(host, path, hdrs) {
-  // curl (not fetch): custom headers keep us out of provider-specific
-  // rate-limit buckets and let us read the HTTP code reliably.
-  const r = await exec(
-    "curl",
-    ["-sS", "-m", "20", "-w", "\n__CODE__%{http_code}", `https://${host}${path}`, ...hdrs],
-    { timeout: 25000 },
-  );
-  const out = r?.stdout ?? "";
-  const i = out.lastIndexOf("\n__CODE__");
-  const code = i >= 0 ? parseInt(out.slice(i + 8), 10) : NaN;
-  const body = i >= 0 ? out.slice(0, i) : out;
+// Masks anything token-shaped in text headed for persist()/the UI: a failed
+// transport can echo request details, and error strings must never carry a
+// credential (README privacy contract).
+function redact(text) {
+  const rules = [
+    /\bBearer\s+\S+/gi,
+    /\bsk-ant-[A-Za-z0-9_-]+/g,
+    /\bsk-[A-Za-z0-9_-]{20,}/g,
+    /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g,
+  ];
+  let s = String(text ?? "");
+  for (const re of rules) s = s.replace(re, "[redacted]");
+  return s;
+}
+
+// One GET per provider via the runtime `fetch`: custom headers ride in the
+// options object, so an access token never appears in a command line / process
+// table (the old curl argv did). res.status replaces scraping %{http_code};
+// keep the custom UA/beta flags — providers rate-limit-bucket foreign ones.
+// The runtime fetch has no abort/timeout option, so a hung request is bounded
+// by the runtime's own defaults (same as every other mod's network calls).
+async function httpGet(url, hdrs) {
+  const res = await fetch(url, { headers: hdrs });
   let json = null;
-  try { json = JSON.parse(body); } catch { /* non-JSON body */ }
-  return { code, json };
+  try { json = await res.json(); } catch { /* non-JSON body */ }
+  return { code: res.status, json };
 }
 
 // Normalizes a "used percent + reset" window object from any of the providers.
@@ -164,11 +167,11 @@ async function claudeState() {
   if (!oauth) return st; // none/apikey modes carry no subscription numbers to fetch
   try {
     const ua = await claudeVersion();
-    const { code, json } = await curlJson(CLAUDE_HOST, CLAUDE_USAGE_PATH, [
-      "-H", `Authorization: Bearer ${oauth.accessToken}`,
-      "-H", `anthropic-beta: ${OAUTH_BETA}`,
-      "-H", `User-Agent: ${ua}`,
-    ]);
+    const { code, json } = await httpGet(`https://${CLAUDE_HOST}${CLAUDE_USAGE_PATH}`, {
+      Authorization: `Bearer ${oauth.accessToken}`,
+      "anthropic-beta": OAUTH_BETA,
+      "User-Agent": ua,
+    });
     if (code === 200 && json) {
       const five = normWindow(json.five_hour ?? json.session);
       const week = normWindow(json.seven_day ?? json.weekly);
@@ -191,7 +194,7 @@ async function claudeState() {
       st.status = "error"; st.err = `HTTP ${Number.isFinite(code) ? code : "?"}${t}`;
     }
   } catch (e) {
-    st.status = "error"; st.err = String(e?.message ?? e).slice(0, 120);
+    st.status = "error"; st.err = redact(String(e?.message ?? e)).slice(0, 120);
   }
   if (st.source && email && !st.accountText) st.accountText += ` · ${email}`;
   return st;
@@ -234,9 +237,9 @@ async function codexState() {
   }
   if (!cauth) return st; // none / apikey: no plan numbers to show
   try {
-    const hdrs = ["-H", `Authorization: Bearer ${cauth.accessToken}`];
-    if (cauth.accountId) hdrs.push("-H", `ChatGPT-Account-Id: ${cauth.accountId}`);
-    const { code, json } = await curlJson(CODEX_HOST, CODEX_USAGE_PATH, hdrs);
+    const hdrs = { Authorization: `Bearer ${cauth.accessToken}` };
+    if (cauth.accountId) hdrs["ChatGPT-Account-Id"] = cauth.accountId;
+    const { code, json } = await httpGet(`https://${CODEX_HOST}${CODEX_USAGE_PATH}`, hdrs);
     const rl = json?.rate_limit;
     if (code === 200 && rl) {
       const add = (w, label, short) => {
@@ -284,7 +287,7 @@ async function codexState() {
       st.status = "error"; st.err = `HTTP ${Number.isFinite(code) ? code : "?"}`;
     }
   } catch (e) {
-    st.status = "error"; st.err = String(e?.message ?? e).slice(0, 120);
+    st.status = "error"; st.err = redact(String(e?.message ?? e)).slice(0, 120);
   }
   return st;
 }
@@ -295,17 +298,18 @@ async function agyState() {
   const st = { id: "antigravity", label: "Antigravity", status: "none", accountText: "", source: null, err: null, windows: [] };
   // Prefer the absolute install path: the app process may not have ~/.local/bin in PATH.
   const candidates = [`${home()}/.local/bin/agy`, "agy"];
-  let r = null, launched = false;
+  let r = null, launched = false, launchErr = null;
   for (const bin of candidates) {
     try { r = await exec(bin, ["usage", "--json"], { timeout: 40000 }); launched = true; break; }
     catch (e) {
       const m = String(e?.message ?? e);
-      if (!/not found|ENOENT|no such file/i.test(m)) { r = null; break; } // real failure, not a missing binary
+      if (/not found|ENOENT|no such file/i.test(m)) continue; // missing at this path; try the next candidate
+      launchErr = redact(m); break; // binary exists but failed for real: report that, not "not installed"
     }
   }
   if (!launched && !r) {
     st.status = "unavailable";
-    st.err = "agy CLI not installed — install Antigravity CLI to see quotas here.";
+    st.err = launchErr ?? "agy CLI not installed — install Antigravity CLI to see quotas here.";
     return st;
   }
   let j = null;
@@ -315,7 +319,7 @@ async function agyState() {
     st.status = "none";
     st.err = /sign[- ]?in|log ?in|auth/i.test(text)
       ? "Not signed in — run `agy login` with your Google account."
-      : (text.split("\n")[0] || "agy usage returned no data.").slice(0, 140);
+      : redact(text.split("\n")[0] || "agy usage returned no data.").slice(0, 140);
     return st;
   }
   const groups = j?.command?.data?.groups;
@@ -444,17 +448,11 @@ export default class AiLimits extends View {
   async refresh() {
     // Providers are independent: fetch all three concurrently, each failure-isolated.
     const [cl, cx2, ag] = await Promise.all([
-      claudeState().catch((e) => ({ id: "claude", label: "Claude Code", status: "error", accountText: "", source: null, err: String(e?.message ?? e).slice(0, 120), windows: [] })),
-      codexState().catch((e) => ({ id: "codex", label: "Codex", status: "error", accountText: "", source: null, err: String(e?.message ?? e).slice(0, 120), windows: [] })),
-      agyState().catch((e) => ({ id: "antigravity", label: "Antigravity", status: "error", accountText: "", source: null, err: String(e?.message ?? e).slice(0, 120), windows: [] })),
+      claudeState().catch((e) => ({ id: "claude", label: "Claude Code", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
+      codexState().catch((e) => ({ id: "codex", label: "Codex", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
+      agyState().catch((e) => ({ id: "antigravity", label: "Antigravity", status: "error", accountText: "", source: null, err: redact(String(e?.message ?? e)).slice(0, 120), windows: [] })),
     ]);
-    // Sparkline history per provider's primary window (macmon-style).
-    const hist = { ...(this.s?.hist ?? {}) };
-    for (const p of [cl, cx2, ag]) {
-      const w = (p.windows ?? [])[0];
-      if (w && typeof w.pct === "number") hist[p.id] = pushHist(hist, p.id, w.pct);
-    }
-    const next = { ts: Date.now(), providers: [cl, cx2, ag], hist };
+    const next = { ts: Date.now(), providers: [cl, cx2, ag] };
     this.s = next;
     lastStatus = next;
     persist(next);
@@ -470,18 +468,6 @@ export default class AiLimits extends View {
   }
 
   // ------------------------------------------------------------------- chip
-
-  sparkline(t, values, color, count) {
-    const slice = (Array.isArray(values) ? values : []).slice(-count);
-    const padCount = Math.max(0, count - slice.length);
-    const bars = [];
-    for (let i = 0; i < padCount; i++) bars.push(div().w(2).h(2).rounded(1).bg(t.hover));
-    for (let i = 0; i < slice.length; i++) {
-      const h = clampN(2, 11, Math.round((slice[i] / 100) * 11));
-      bars.push(div().w(2).h(h).rounded(1).bg(color).when(i !== slice.length - 1, (el) => el.opacity(0.55)));
-    }
-    return h_flex().h(11).gap(1).items_end().children(bars);
-  }
 
   actionButton(t, id, label, tip, onClick) {
     return h_flex()
@@ -590,7 +576,7 @@ export default class AiLimits extends View {
       .child(h_flex().items_center().justify_between()
         .child(div().text_size(12).font_medium().truncate().child(label))
         .child(div().text_size(12).font_semibold().text_color(color).child(fmtPct(rem))))
-      .child(div().id(idSeed).on_size_change((sz, cx) => { const wpx = Math.round(sz.width); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
+      .child(div().id(idSeed).on_size_change((sz, cx) => { const wpx = Math.round(sz.width / (settings().zoom || 1)); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
         .h(7).rounded(4).bg(t.raised)
         .child(div().h(7).rounded(4).w(fillW).bg(color)))
       .when(Boolean(w?.resetAt), (el) => el.child(
