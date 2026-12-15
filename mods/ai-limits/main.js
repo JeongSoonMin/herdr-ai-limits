@@ -671,13 +671,9 @@ export default class AiLimits extends View {
         .child(this.actionButton(t, "ail-refresh-chip", "⟳", "Refresh now", (_e, cx) => this.startRefresh(cx)))
         .child(this.actionButton(t, "ail-popout", "↗", "Open AI limits detail", () => this.openDetail())));
 
-    let footer = null;
-    if (s) {
-      // No aggregate worst-window badge/countdown here — the per-provider rows
-      // carry remaining % and gauges, and reset times live in the detail dialog.
-      footer = h_flex().pt(2).items_center().text_size(11)
-        .child(div().text_color(t.dim).truncate().child(`updated ${agoLabel(s.ts)}`));
-    }
+    // No "updated Xs ago" footer here — the per-provider rows carry remaining %
+    // and gauges, reset times live in the detail dialog, and every poll tick
+    // re-renders anyway, so a freshness stamp added no information.
 
     let bodyContent;
     if (!s) {
@@ -687,7 +683,7 @@ export default class AiLimits extends View {
       bodyContent = [div().py(6).text_size(11.5).text_color(t.dim)
         .child("Every provider is paused — open ↗ to choose which quotas to track.")];
     } else {
-      bodyContent = [...providers.map((p) => this.chipMetricRow(t, p)), ...(footer ? [footer] : [])];
+      bodyContent = providers.map((p) => this.chipMetricRow(t, p));
     }
 
     return v_flex()
