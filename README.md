@@ -7,9 +7,9 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 ## What you see
 
 - **Sidebar panel (`196px` tall, `min: 84`, `max: 360`):**
-  - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`). The title tooltip lists the providers currently being tracked (`Claude Code / Codex / Antigravity`) plus the 60 s poll interval.
+  - **Header:** `AI limits` title + two controls: refresh now (`⟳`) and pop-out detail dialog (`↗`). The title tooltip lists the providers currently being tracked (`Claude Code / Codex / Antigravity`) plus the 5 min poll interval.
   - **Metric rows (full names):** muted provider label, right-aligned **remaining** percent (tone-colored by usage severity), and a thin gauge below that fills with the remaining fraction. Providers without numbers render a dim dash row — hover for the state text (`API-key mode`, `Not signed in`, CLI missing, error).
-  - **Footer:** last-updated info only (`updated <ago>`) — no aggregate badge or countdown (removed as redundant; per-provider rows carry remaining % and the dialog shows reset times). A paused provider gets no row at all — no dim "paused" placeholder.
+  - **No footer:** an `updated <ago>` line was removed as redundant — per-provider rows carry remaining % and gauges, and reset times live in the detail dialog. A paused provider gets no row at all — no dim "paused" placeholder.
 - **Detail dialog (`500×540`):** header, then one section per provider — each section header carries the provider name plus an `On`/`Off` switch — with a status line (subscription plan / API-key mode / not signed in), used-percent bars per quota window with reset countdowns, sign-in guidance when a provider has no data, and a `Refresh now` button.
 
 ## Data sources & privacy
@@ -21,7 +21,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 | Antigravity | official `agy usage --json` CLI (v1.5.22+) | Google account sign-in via `agy login` |
 
 - **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. Provider on/off flags are plain booleans stored next to the status snapshot; they never carry token material. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
-- Polls every 60 s while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads. Only **tracked** providers are polled — a switched-off one is not contacted at all.
+- Polls every 5 min while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads. Only **tracked** providers are polled — a switched-off one is not contacted at all.
 - No analytics or telemetry — outbound requests go only to the Anthropic / OpenAI endpoints above plus whatever the local `agy` CLI does internally.
 
 ## Prerequisites (each provider optional)

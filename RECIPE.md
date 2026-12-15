@@ -42,8 +42,8 @@ A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chi
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/ai-limits` exits `0`; `herdr-app status` reports `"errors": []`.
-- With at least one provider signed in, the sidebar shows `AI limits` with full-name per-provider rows (remaining % + gauge) for data-bearing providers and dim dash rows with correct state text otherwise; the footer carries only last-updated info — no aggregate badge anywhere in the chip.
-- Remaining % values and gauge fills refresh on each 60 s poll, and the snapshot survives an app restart (numbers reappear from the disk cache).
+- With at least one provider signed in, the sidebar shows `AI limits` with full-name per-provider rows (remaining % + gauge) for data-bearing providers and dim dash rows with correct state text otherwise; there is no footer or aggregate badge anywhere in the chip.
+- Remaining % values and gauge fills refresh on each 5 min poll, and the snapshot survives an app restart (numbers reappear from the disk cache).
 - `↗` header button opens the dialog: per-provider sections with bars, guidance or error text matching each provider's actual state, and a working `Refresh now`. Clicking the panel body does nothing — only ⟳ (refresh) and ↗ (detail) are interactive.
 - Flipping a switch in a section header hides that provider's row from the sidebar immediately (partially paused panels render only the remaining rows; an all-off panel shows the "everything is paused" line instead of a stale row), stops its lookups (no usage request, no `agy usage` invocation, no keychain prompt for that provider) and drops it from the next `status.json` snapshot; the section itself stays visible as an empty header with a "paused" note so switching back on is a single click. Re-enabling refetches that provider immediately and its bars return in the same frame; the choice survives a restart either from `prefs.json` or from the shared store.
 - Signing out of a provider flips its row to the guidance state within one poll cycle; an expired Codex token shows the "run codex once" hint instead of numbers.

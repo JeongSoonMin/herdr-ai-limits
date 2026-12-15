@@ -23,7 +23,7 @@ const CLAUDE_USAGE_PATH = "/api/oauth/usage";
 const OAUTH_BETA = "oauth-2025-04-20";
 const CODEX_HOST = "chatgpt.com";
 const CODEX_USAGE_PATH = "/backend-api/wham/usage";
-const POLL_MS = 60_000;          // gentle: usage moves with activity, not ms-by-ms
+const POLL_MS = 5 * 60_000;      // every 5 minutes: usage moves with activity, not ms-by-ms
 const STALE_AFTER = 10 * 60_000; // numbers older than this get a "stale" mark
 const PREFS_KEY = "ai-limits.enabled"; // shared-store key, mirrored in data/ai-limits/prefs.json
 
@@ -646,11 +646,11 @@ export default class AiLimits extends View {
     // of their switch, not of whether a snapshot happened to contain them.
     const providers = trackedProviders(s);
     const trackedIds = ALL_IDS.filter((id) => prefs[id] !== false);
-    let titleTip = `AI usage limits · ${ALL_IDS.map((id) => LABELS[id]).join(" / ")} · polls every 60s`;
+    let titleTip = `AI usage limits · ${ALL_IDS.map((id) => LABELS[id]).join(" / ")} · polls every 5m`;
     if (trackedIds.length < ALL_IDS.length) {
       titleTip = trackedIds.length
-        ? `AI usage limits · showing ${trackedIds.map((id) => LABELS[id]).join(" / ")} · polls every 60s`
-        : "AI usage limits · every provider is paused · polls every 60s";
+        ? `AI usage limits · showing ${trackedIds.map((id) => LABELS[id]).join(" / ")} · polls every 5m`
+        : "AI usage limits · every provider is paused · polls every 5m";
     }
 
     const header = h_flex()
