@@ -467,6 +467,14 @@ function agoLabel(ts) {
   return `${Math.floor(m / 60)}h ${m % 60}m ago`;
 }
 
+// Absolute local clock stamp ("16:32:05") — when the numbers were last checked.
+function clockLabel(ts) {
+  if (!ts) return "never";
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 // One compact line per provider for the chip tooltip.
 function statusLine(p, t) {
   if (!p) return "";
@@ -671,9 +679,15 @@ export default class AiLimits extends View {
         .child(this.actionButton(t, "ail-refresh-chip", "⟳", "Refresh now", (_e, cx) => this.startRefresh(cx)))
         .child(this.actionButton(t, "ail-popout", "↗", "Open AI limits detail", () => this.openDetail())));
 
-    // No "updated Xs ago" footer here — the per-provider rows carry remaining %
-    // and gauges, reset times live in the detail dialog, and every poll tick
-    // re-renders anyway, so a freshness stamp added no information.
+    // Footer carries WHEN the numbers were last fetched (absolute local clock);
+    // hovering adds the relative age. Reset countdowns live in the detail dialog.
+    let footer = null;
+    if (s) {
+      footer = h_flex().pt(2).items_center().text_size(11)
+        .child(div().text_color(t.dim).truncate()
+          .tooltip(agoLabel(s.ts))
+          .child(`last check ${clockLabel(s.ts)}`));
+    }
 
     let bodyContent;
     if (!s) {
@@ -683,7 +697,7 @@ export default class AiLimits extends View {
       bodyContent = [div().py(6).text_size(11.5).text_color(t.dim)
         .child("Every provider is paused — open ↗ to choose which quotas to track.")];
     } else {
-      bodyContent = providers.map((p) => this.chipMetricRow(t, p));
+      bodyContent = [...providers.map((p) => this.chipMetricRow(t, p)), ...(footer ? [footer] : [])];
     }
 
     return v_flex()
@@ -855,7 +869,8 @@ export default class AiLimits extends View {
       // footer
       .child(h_flex().items_center().pt(10)
         .child(div().flex_1().text_size(10).text_color(t.dim).truncate()
-          .child(s ? `updated ${agoLabel(s.ts)}` : ""))
+          .tooltip(s ? agoLabel(s.ts) : "")
+          .child(s ? `last check ${clockLabel(s.ts)}` : ""))
         .child(this.button(t, "ail-refresh", "Refresh now", true, (_e, cx) => self.startRefresh(cx), false)));
   }
 
