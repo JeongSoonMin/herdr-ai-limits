@@ -26,7 +26,9 @@ const CODEX_USAGE_PATH = "/backend-api/wham/usage";
 const POLL_MS = 5 * 60_000;      // every 5 minutes: usage moves with activity, not ms-by-ms
 const STALE_AFTER = 10 * 60_000; // numbers older than this get a "stale" mark
 const PREFS_KEY = "ai-limits.enabled"; // shared-store key, mirrored in data/ai-limits/prefs.json
-
+// Broadcast ping only — setShared re-renders every mounted copy of this mod.
+// Snapshots themselves live in the module mirror + data/status.json, never here.
+const STATUS_PING = ["ai-limits", "status"].join(".");
 /** @type {Record<string, string>} */
 const LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 // registry order; also the row order in the dialog's provider switches
@@ -136,6 +138,16 @@ function persist(st) {
         .then((cur) => { lastWritten = cur ?? null; })
         .catch(() => {});
     });
+}
+
+// Snapshot a view should render: its own copy unless another instance refreshed
+// more recently — every refresh writes the module mirror before pinging
+// setShared(), so a ping-triggered re-render picks up the newest numbers.
+function freshStatus(view) {
+  const m = lastStatus, v = view.s;
+  if (!m) return v;
+  if (!v) return m;
+  return (m.ts ?? 0) >= (v.ts ?? 0) ? m : v;
 }
 
 // --- macmon-style visual helpers -------------------------------------------
@@ -531,8 +543,13 @@ export default class AiLimits extends View {
 
     if (this.isOverlay) {
       this.handle = cx.focus_handle();
-      // Fresh numbers the moment the dialog opens.
-      cx.spawn(async (acx) => { await this.refresh(); try { acx.notify(); } catch {} });
+      // Opening must not double-fetch right after the chip polled: re-check on
+      // open only when there is no snapshot or it is older than one poll interval
+      // (window was hidden for a while, or sign-in guidance says "reopen panel").
+      const age = Date.now() - (lastStatus?.ts ?? 0);
+      if (!lastStatus || age > POLL_MS) {
+        cx.spawn(async (acx) => { await this.refresh(); try { acx.notify(); } catch {} });
+      }
     } else {
       this.startPoller(cx);
     }
@@ -594,6 +611,11 @@ export default class AiLimits extends View {
     this.s = next;
     lastStatus = next;
     persist(next);
+    // Cross-view broadcast (same trick as the prefs toggle): setShared re-renders
+    // every mounted copy and each render reads through freshStatus(), so a
+    // dialog-side "Refresh now" moves the sidebar chip's clock in the same frame
+    // instead of waiting for its next poll tick. Payload stays tiny on purpose.
+    try { setShared(STATUS_PING, next.ts); } catch { /* store unavailable */ }
   }
 
   startRefresh(cx, ids = null) {
@@ -649,7 +671,7 @@ export default class AiLimits extends View {
   }
 
   renderChip(t) {
-    const s = this.s;
+    const s = freshStatus(this);
     // Paused providers disappear from the chip entirely — that is a property
     // of their switch, not of whether a snapshot happened to contain them.
     const providers = trackedProviders(s);
@@ -835,7 +857,7 @@ export default class AiLimits extends View {
 
   renderDetail(t) {
     const p = props() ?? {};
-    const s = this.s;
+    const s = freshStatus(this);
     const self = this;
 
     return v_flex()
