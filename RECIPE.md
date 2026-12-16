@@ -1,6 +1,6 @@
 # AI limits
 
-A privacy-preserving usage-quota panel for Herdr's sidebar: one macmon-style chip showing **Claude Code**, **Codex** and **Antigravity** quotas side by side — full-name rows showing remaining percent over thin gauges — plus a detail dialog with per-window bars, reset countdowns and sign-in guidance.
+See how much of your **Claude Code**, **Codex** and **Antigravity** usage is left without leaving Herdr: each provider gets a sidebar row with its remaining percentage and gauge, and a detail window shows per-window bars, reset countdowns and sign-in guidance when a provider needs attention.
 
 ![AI limits](preview.png)
 
