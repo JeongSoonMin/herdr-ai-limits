@@ -1,4 +1,4 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, openOverlay, props, readTextFile, settings, setShared, shared, theme, window, writeTextFile } from "herdr";
 
@@ -29,6 +29,13 @@ const PREFS_KEY = "ai-limits.enabled"; // shared-store key, mirrored in data/ai-
 // Broadcast ping only — setShared re-renders every mounted copy of this mod.
 // Snapshots themselves live in the module mirror + data/status.json, never here.
 const STATUS_PING = ["ai-limits", "status"].join(".");
+// Per-provider refresh spinner: a [ts, ids] ping in the shared store so the
+// chip and the dialog show (and drop) spinners as each provider resolves.
+const PENDING_KEY = ["ai-limits", "pending"].join(".");
+const PENDING_TTL = 60_000;
+const SPINNER_ICON = "mods/workspace-chrome/spinner.svg";
+let pendingMirror = [];   // fallback when the shared store is unavailable
+const KEEP_MISSING_MS = 30 * 60_000; // a failed poll keeps last known numbers this long
 /** @type {Record<string, string>} */
 const LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 // registry order; also the row order in the dialog's provider switches
@@ -95,6 +102,21 @@ function setProvider(id, on) {
   savePrefs({ ...prefs, [id]: on });
 }
 
+// Broadcast which providers are mid-refresh; every mounted copy renders a
+// spinner for them and drops it as each one resolves.
+function setPending(ids) {
+  pendingMirror = ids.slice();
+  try { setShared(PENDING_KEY, [Date.now(), ids]); } catch { /* store unavailable */ }
+}
+
+function pendingSet() {
+  let payload = null;
+  try { payload = shared(PENDING_KEY); } catch { /* store unavailable */ }
+  const fresh = Array.isArray(payload) && Date.now() - (payload[0] ?? 0) <= PENDING_TTL;
+  const src = fresh ? payload[1] : pendingMirror;
+  return new Set(Array.isArray(src) ? src.filter((id) => ALL_IDS.includes(id)) : []);
+}
+
 // Startup hydration: shared store first per key, disk backup fills the gaps.
 async function hydratePrefs(cx) {
   let store = null;
@@ -154,6 +176,9 @@ function freshStatus(view) {
 
 const clampN = (min, max, v) => Math.max(min, Math.min(max, v));
 
+// macmon-style severity tone: the row keeps the provider's base color until
+// usage is severe — amber at >=75% used, red at >=90% used (the macmon
+// template's pctTone thresholds).
 function pctTone(t, pct, baseColor) {
   if (pct >= 90) return t.ansi1 ?? t.blocked ?? baseColor;
   if (pct >= 75) return t.ansi3 ?? t.done ?? baseColor;
@@ -164,6 +189,70 @@ function providerBase(t, id) {
   if (id === "claude") return t.ansi4 ?? t.accent ?? t.foreground; // blue
   if (id === "codex") return t.ansi5 ?? t.accent ?? t.foreground;   // violet
   return t.ansi2 ?? t.done ?? t.foreground;                          // green
+}
+
+// Small plan badge (Free / Pro / Plus / …) next to a provider name — the
+// provider state carries whatever plan the provider reports (Claude
+// subscriptionType, Codex plan_type); Antigravity's usage payload has none.
+function planPill(t, plan) {
+  const text = typeof plan === "string" ? plan.trim() : "";
+  if (!text) return null;
+  const shown = text.length > 12 ? `${text.slice(0, 12)}…` : text;
+  return h_flex()
+    .h(14)
+    .px(4)
+    .flex_none()
+    .items_center()
+    .rounded(3)
+    .bg(t.raised)
+    .text_size(9)
+    .text_color(t.muted ?? t.dim)
+    .tooltip(`Plan: ${text}`)
+    .child(shown.charAt(0).toUpperCase() + shown.slice(1));
+}
+
+// The provider's live limit with the most used (sandglass "tightest");
+// windows whose reset has passed are skipped.
+function tightestWindow(p, now) {
+  let best = null;
+  for (const w of p?.windows ?? []) {
+    if (!w || (w.resetAt && w.resetAt <= now)) continue;
+    if (best === null || w.pct > best.pct) best = w;
+  }
+  return best;
+}
+
+// When a limit runs out if it keeps being used as fast as it has been since
+// the window began: ms from now, or null when it lasts until its reset (or the
+// window is too young / too little used to tell). Thresholds follow sandglass.
+const RUN_OUT_MIN_ELAPSED = 0.1;
+const RUN_OUT_MIN_USED = 5;
+const RUN_OUT_MARGIN = 0.1;
+function runsOutIn(w, now) {
+  if (!w?.durationSec || !w.resetAt) return null;
+  const untilReset = w.resetAt - now;
+  const elapsedMs = w.durationSec * 1000 - untilReset;
+  const used = w.pct;
+  const left = 100 - used;
+  if (untilReset <= 0 || left <= 0 ||
+      elapsedMs < w.durationSec * 1000 * RUN_OUT_MIN_ELAPSED ||
+      used < RUN_OUT_MIN_USED) return null;
+  const inMs = (left / used) * elapsedMs;
+  return inMs < untilReset - w.durationSec * 1000 * RUN_OUT_MARGIN ? inMs : null;
+}
+
+// Short countdown for run-out warnings: 42m, 3h 12m, 4d 2h.
+function fmtDur(ms) {
+  const seconds = Math.round(ms / 1000);
+  if (seconds <= 0) return "0m";
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
+}
+
+function runOutText(inMs) {
+  return `about ${fmtDur(Math.max(60_000, inMs))} left at the current pace`;
 }
 
 async function claudeVersion() {
@@ -211,7 +300,10 @@ async function httpGet(url, hdrs) {
 }
 
 // Normalizes a "used percent + reset" window object from any of the providers.
-function normWindow(w) {
+// durationSec (the window's length) powers the sandglass-style early-run-out
+// warning: Codex reports it per window, Claude and Antigravity get it from the
+// known window kinds via the fallback argument.
+function normWindow(w, fallbackDurationSec = null) {
   if (!w || typeof w !== "object") return null;
   const pct = num(w.utilization) ?? num(w.used_percentage) ?? num(w.percent);
   if (pct == null) return null;
@@ -219,7 +311,12 @@ function normWindow(w) {
   const r = w.resets_at ?? w.reset_at ?? w.resetsAt ?? null;
   if (typeof r === "number") resetAt = r > 1e12 ? r : r * 1000; // epoch s or ms
   else if (typeof r === "string") { const t = Date.parse(r); if (!isNaN(t)) resetAt = t; }
-  return { pct: Math.max(0, Math.min(100, pct)), resetAt };
+  const d = num(w.limit_window_seconds) ?? num(w.duration_sec) ?? num(w.durationSec) ?? fallbackDurationSec;
+  return {
+    pct: Math.max(0, Math.min(100, pct)),
+    resetAt,
+    durationSec: d != null && d > 0 ? d : null,
+  };
 }
 
 // --- provider: Claude Code -----------------------------------------------------
@@ -239,7 +336,7 @@ function parseClaudeCreds(text) {
 }
 
 async function claudeState() {
-  const st = { id: "claude", label: "Claude Code", status: "none", accountText: "", source: null, err: null, windows: [] };
+  const st = { id: "claude", label: "Claude Code", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   // 1) plaintext credentials file (created on some platforms/logins)
   let oauth = null;
   try {
@@ -269,6 +366,7 @@ async function claudeState() {
   } catch { /* fine without */ }
 
   if (!oauth) return st; // none/apikey modes carry no subscription numbers to fetch
+  st.plan = oauth.subscriptionType || null; // e.g. "pro" / "max" — shown as a pill
   try {
     const ua = await claudeVersion();
     const { code, json } = await httpGet(`https://${CLAUDE_HOST}${CLAUDE_USAGE_PATH}`, {
@@ -277,12 +375,12 @@ async function claudeState() {
       "User-Agent": ua,
     });
     if (code === 200 && json) {
-      const five = normWindow(json.five_hour ?? json.session);
-      const week = normWindow(json.seven_day ?? json.weekly);
+      const five = normWindow(json.five_hour ?? json.session, 18000);      // 5h
+      const week = normWindow(json.seven_day ?? json.weekly, 604800);      // 7d
       if (five) st.windows.push({ short: "5h", label: "Current session (5-hour window)", ...five });
       if (week) st.windows.push({ short: "weekly", label: "Current week", ...week });
       for (const m of Array.isArray(json.limits) ? json.limits : []) {
-        const w = normWindow(m);
+        const w = normWindow(m, 604800); // model-scoped limits are weekly
         if (!w) continue;
         const name = m?.display_name ?? m?.modelDisplayName ?? m?.model ?? null;
         st.windows.push({ short: "wk", label: `Weekly${typeof name === "string" && name ? ` · ${name}` : ""}`, ...w });
@@ -322,7 +420,7 @@ function parseCodexCreds(text) {
 }
 
 async function codexState() {
-  const st = { id: "codex", label: "Codex", status: "none", accountText: "", source: null, err: null, windows: [] };
+  const st = { id: "codex", label: "Codex", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   let cauth = null;
   try {
     const c = parseCodexCreds(await readTextFile(`${home()}/.codex/auth.json`));
@@ -377,6 +475,7 @@ async function codexState() {
       if (cr) st.windows.push({ short: "cr", label: "Code review", ...cr });
       if (st.windows.length) {
         st.status = "ok";
+        st.plan = typeof rl.plan_type === "string" ? rl.plan_type : null;
         st.accountText = `ChatGPT plan quota${rl.plan_type ? ` · ${rl.plan_type}` : ""}${typeof rl.email === "string" && rl.email ? ` · ${rl.email}` : ""}`;
       } else {
         st.status = "error";
@@ -399,7 +498,8 @@ async function codexState() {
 // --- provider: Google Antigravity ----------------------------------------------
 
 async function agyState() {
-  const st = { id: "antigravity", label: "Antigravity", status: "none", accountText: "", source: null, err: null, windows: [] };
+  // The usage payload carries no plan/tier field, so plan stays null here.
+  const st = { id: "antigravity", label: "Antigravity", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   // Prefer the absolute install path: the app process may not have ~/.local/bin in PATH.
   const candidates = [`${home()}/.local/bin/agy`, "agy"];
   let r = null, launched = false, launchErr = null;
@@ -438,7 +538,8 @@ async function agyState() {
       const win = typeof b?.window === "string" ? b.window : "";
       const short = /week/i.test(win) || /week/i.test(b?.name ?? "") ? "weekly"
         : /5|hour|session/i.test(win) || /five/i.test(b?.name ?? "") ? "5h" : "quota";
-      st.windows.push({ short, label: b?.name ?? g?.name ?? "Quota", pct, resetAt });
+      const durationSec = short === "weekly" ? 604800 : short === "5h" ? 18000 : null;
+      st.windows.push({ short, label: b?.name ?? g?.name ?? "Quota", pct, resetAt, durationSec });
     }
   }
   if (!st.windows.length) { st.status = "none"; st.err = "No quota buckets in the response."; return st; }
@@ -463,11 +564,22 @@ function fmtReset(resetAt) {
   return `resets ${hhmm} · in ${h > 0 ? `${h}h ` : ""}${m}m`;
 }
 
-function levelColor(t, pct) {
-  if (pct == null) return t.dim;
-  if (pct >= 90) return t.blocked;
-  if (pct >= 70) return "#d9a441"; // amber works on both light and dark themes
-  return t.done;
+const DAY_MS = 86_400_000;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// When a used-up limit is back, short enough to sit where its bar was (sandglass):
+// "22:40" today, "Fri 09:05" within a week, else "Dec 11".
+function backAt(at, now = Date.now()) {
+  if (!at) return "";
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const dayStart = (x) => { const q = new Date(x); return new Date(q.getFullYear(), q.getMonth(), q.getDate()).getTime(); };
+  const days = Math.round((dayStart(at) - dayStart(now)) / DAY_MS);
+  if (days <= 0) return time;
+  if (days < 7) return `${WEEKDAYS[d.getDay()]} ${time}`;
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
 function agoLabel(ts) {
@@ -487,20 +599,33 @@ function clockLabel(ts) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-// One compact line per provider for the chip tooltip.
-function statusLine(p, t) {
+// One compact line per provider for the chip tooltip, including the refill time
+// of empty limits and any early-run-out warning.
+function statusLine(p) {
   if (!p) return "";
+  const name = p.stale
+    ? `${p.label} (stale${p.staleNote ? `: ${p.staleNote}` : ""})`
+    : p.label;
   if (p.status === "ok" && p.windows.length) {
-    const ws = p.windows.map((w) => `${w.short} ${fmtPct(w.pct == null ? null : clampN(0, 100, 100 - w.pct))}${w.resetAt ? ` (${fmtReset(w.resetAt).replace("resets ", "")})` : ""}`).join(" · ");
-    return `${p.label}: ${ws}`;
+    const now = Date.now();
+    const ws = p.windows.map((w) => {
+      const rem = w.pct == null ? null : clampN(0, 100, 100 - w.pct);
+      let line = `${w.short} ${fmtPct(rem)}`;
+      if (rem != null && rem <= 0 && w.resetAt && w.resetAt > now) line += ` (refills ${backAt(w.resetAt, now)})`;
+      else if (w.resetAt) line += ` (${fmtReset(w.resetAt).replace("resets ", "")})`;
+      const out = runsOutIn(w, now);
+      if (out !== null) line += ` — ${runOutText(out).toLowerCase()}`;
+      return line;
+    }).join(" · ");
+    return `${name}: ${ws}`;
   }
-  if (p.err) return `${p.label}: ${p.err}`;
+  if (p.err) return `${name}: ${p.err}`;
   const hints = {
     apikey: "API-key mode — no subscription limits",
     none: "Not signed in",
     unavailable: "CLI not installed",
   };
-  return `${p.label}: ${hints[p.status] ?? p.status}`;
+  return `${name}: ${hints[p.status] ?? p.status}`;
 }
 
 // --- provider registry -----------------------------------------------------
@@ -586,6 +711,8 @@ export default class AiLimits extends View {
     const on = ALL_IDS.filter((id) => prefs[id] !== false);
     const ids = (only ?? on).filter((id) => on.includes(id));
     const results = new Map();
+    let inflight = ids.slice();
+    setPending(inflight);
     await Promise.all(ids.map(async (id) => {
       const def = PROVIDERS.find((p) => p.id === id);
       try {
@@ -593,21 +720,32 @@ export default class AiLimits extends View {
       } catch (e) {
         results.set(id, {
           id, label: def.label, status: "error", accountText: "", source: null,
-          err: redact(String(e?.message ?? e)).slice(0, 120), windows: [],
+          err: redact(String(e?.message ?? e)).slice(0, 120), windows: [], plan: null,
         });
       }
+      inflight = inflight.filter((x) => x !== id);
+      setPending(inflight);
     }));
 
+    // Merge: a poll that came back with no numbers for a provider keeps its
+    // last known reading (while it is younger than KEEP_MISSING_MS) and marks
+    // it stale, so a transient failure never blanks a row that had fresh
+    // numbers. Entries for providers still in flight are kept unchanged.
+    const now = Date.now();
+    const prevTs = this.s?.ts ?? now;
     const prev = new Map((this.s?.providers ?? []).map((p) => [p.id, p]));
     const providers = [];
     for (const def of PROVIDERS) {
       if (prefs[def.id] === false) continue;
       const fresh = results.get(def.id);
       const old = prev.get(def.id);
-      if (fresh) providers.push(fresh);
-      else if (old) providers.push({ ...old });
+      if (!fresh) { if (old) providers.push({ ...old }); continue; }
+      if ((fresh.windows ?? []).length) providers.push({ ...fresh, updatedAt: now });
+      else if (old?.windows?.length && now - (old.updatedAt ?? prevTs) < KEEP_MISSING_MS) {
+        providers.push({ ...old, stale: true, staleNote: fresh.err ?? "Not read this time" });
+      } else providers.push(fresh);
     }
-    const next = { ts: Date.now(), providers };
+    const next = { ts: now, providers };
     this.s = next;
     lastStatus = next;
     persist(next);
@@ -648,25 +786,49 @@ export default class AiLimits extends View {
       .child(label);
   }
 
-  // Sidebar row per provider: full name + REMAINING percent (tone still keys
-  // off usage severity), with a thin gauge below that fills by remaining.
-  chipMetricRow(t, p) {
-    const w = (p.windows ?? [])[0] ?? null;
+  // Sidebar row per provider: full name + small plan pill, REMAINING percent
+  // in the macmon severity tone (provider base color, amber/red when heavily
+  // used), and a thin right-anchored gauge below that shrinks toward the right
+  // edge as the window is consumed; an amber dot means the tightest limit runs
+  // out before its reset at the current pace.
+  spinner(t) {
+    return svg(SPINNER_ICON)
+      .size(10)
+      .flex_none()
+      .spin(900)
+      .text_color(t.dim)
+      .tooltip("Refreshing");
+  }
+
+  chipMetricRow(t, p, stale, pending) {
+    const now = Date.now();
+    const w = tightestWindow(p, now) ?? (p.windows ?? [])[0] ?? null;
     const pct = w?.pct ?? null;
-    const base = providerBase(t, p.id);
-    const color = pct == null ? t.muted ?? t.dim : pctTone(t, pct, base);
-    const trackPx = clampN(100, 420, Math.round(this.measuredWidth ?? 244) - 24);
     const rem = pct == null ? null : clampN(0, 100, 100 - pct);
-    const fillPx = rem == null || rem <= 0 ? 0 : clampN(2, trackPx, Math.round((trackPx * rem) / 100));
+    const color = pct == null ? (t.muted ?? t.dim) : pctTone(t, pct, providerBase(t, p.id));
+    const trackPx = clampN(100, 420, Math.round(this.measuredWidth ?? 244) - 24);
+    const passed = Boolean(w?.resetAt) && w.resetAt <= now;
+    // Right-anchored remaining gauge: the filled bar shrinks toward the right
+    // edge as the window is consumed.
+    const fillPx = passed || rem == null || rem <= 0 ? 0 : clampN(2, trackPx, Math.round((trackPx * rem) / 100));
+    const out = passed ? null : runsOutIn(w, now);
+    const pill = planPill(t, p.plan);
     return v_flex()
       .id(`ail-metric-${p.id}`)
       .gap(3)
       .tooltip(statusLine(p))
+      .when(Boolean(stale), (el) => el.opacity(0.82))
       .child(h_flex().items_center().justify_between().gap(6)
-        .child(div().text_size(11.5).font_medium().text_color(t.muted ?? t.dim).truncate().child(p.label ?? p.id))
-        .child(div().text_size(11.5).font_medium().text_color(color)
-          .child(fmtPct(rem))))
-      .child(h_flex().w(trackPx).h(4).rounded(2).bg(t.hover).overflow_hidden()
+        .child(h_flex().min_w(0).gap(4).items_center()
+          .child(div().min_w(0).text_size(11.5).font_medium().text_color(t.muted ?? t.dim).truncate().child(p.label ?? p.id))
+          .when(Boolean(pill), (el) => el.child(pill)))
+        .child(h_flex().gap(4).items_center()
+          .when(pending, (el) => el.child(this.spinner(t)))
+          .when(!pending && out !== null, (el) => el
+            .child(div().size(5).flex_none().rounded(3).bg(t.ansi3 ?? "#d9a441")))
+          .child(div().text_size(11.5).font_medium().text_color(color)
+            .child(passed ? "reset" : fmtPct(rem)))))
+      .child(h_flex().w(trackPx).h(4).rounded(2).bg(t.hover).overflow_hidden().justify_end()
         .when(fillPx > 0, (el) => el.child(div().w(fillPx).h(4).rounded(2).bg(color))));
   }
 
@@ -702,13 +864,15 @@ export default class AiLimits extends View {
         .child(this.actionButton(t, "ail-popout", "↗", "Open AI limits detail", () => this.openDetail())));
 
     // Footer carries WHEN the numbers were last fetched (absolute local clock);
-    // hovering adds the relative age. Reset countdowns live in the detail dialog.
+    // hovering adds the relative age, and a snapshot older than STALE_AFTER
+    // gets a "stale" mark. Reset countdowns live in the detail dialog.
+    const snapStale = s ? Date.now() - s.ts > STALE_AFTER : false;
     let footer = null;
     if (s) {
       footer = h_flex().pt(2).items_center().text_size(11)
         .child(div().text_color(t.dim).truncate()
           .tooltip(agoLabel(s.ts))
-          .child(`last check ${clockLabel(s.ts)}`));
+          .child(`last check ${clockLabel(s.ts)}${snapStale ? " · stale" : ""}`));
     }
 
     let bodyContent;
@@ -719,7 +883,11 @@ export default class AiLimits extends View {
       bodyContent = [div().py(6).text_size(11.5).text_color(t.dim)
         .child("Every provider is paused — open ↗ to choose which quotas to track.")];
     } else {
-      bodyContent = [...providers.map((p) => this.chipMetricRow(t, p)), ...(footer ? [footer] : [])];
+      const pend = pendingSet();
+      bodyContent = [
+        ...providers.map((p) => this.chipMetricRow(t, p, snapStale || p.stale === true, pend.has(p.id))),
+        ...(footer ? [footer] : []),
+      ];
     }
 
     return v_flex()
@@ -740,29 +908,53 @@ export default class AiLimits extends View {
 
   // ---------------------------------------------------------------- detail
 
-  barRow(t, idSeed, label, w) {
+  // Detail-dialog window row: the name (with an amber dot — the same warning
+  // marker the chip uses — when the limit runs out before its reset at this
+  // pace), remaining % in the macmon severity tone, and the bar — or a
+  // "refills 22:40" line while the limit is empty, or a dim "reset" once its
+  // reset has passed.
+  barRow(t, idSeed, label, w, baseId) {
+    const now = Date.now();
     const pct = w?.pct ?? null;
-    const color = levelColor(t, pct);
     const rem = pct == null ? null : clampN(0, 100, 100 - pct);
+    const color = pct == null ? t.dim : pctTone(t, pct, providerBase(t, baseId));
     const mw = this.measuredWidth ?? 0;
     const trackPx = this.barsW > 0 ? this.barsW
       : (mw >= 124 ? Math.min(420, Math.max(100, Math.round(mw - 24))) : 0);
+    // Right-anchored remaining gauge, like the chip: the bar shrinks toward
+    // the right edge as the window is consumed.
     const fillW = trackPx > 0 && rem != null && rem > 0 ? Math.max(2, Math.round((trackPx * rem) / 100)) : 0;
+    const passed = Boolean(w?.resetAt) && w.resetAt <= now;
+    const empty = !passed && rem != null && rem <= 0 && Boolean(w?.resetAt);
+    const out = passed ? null : runsOutIn(w, now);
+    const warn = t.ansi3 ?? "#d9a441";
     return v_flex()
       .gap(4)
       .py(7)
-      .child(h_flex().items_center().justify_between()
-        .child(div().text_size(12).font_medium().truncate().child(label))
-        .child(div().text_size(12).font_semibold().text_color(color).child(fmtPct(rem))))
-      .child(div().id(idSeed).on_size_change((sz, cx) => { const wpx = Math.round(sz.width / (settings().zoom || 1)); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
-        .h(7).rounded(4).bg(t.raised)
-        .child(div().h(7).rounded(4).w(fillW).bg(color)))
-      .when(Boolean(w?.resetAt), (el) => el.child(
+      .child(h_flex().items_center().justify_between().gap(8)
+        .child(h_flex().min_w(0).gap(5).items_center()
+          .when(out !== null, (el) => el
+            .child(div().size(5).flex_none().rounded(3).bg(warn)))
+          .child(div().min_w(0).text_size(12).font_medium().truncate()
+            .tooltip(out !== null ? `${label}\n${runOutText(out)}` : label)
+            .child(label)))
+        .child(div().text_size(12).font_semibold().text_color(passed ? t.dim : color)
+          .child(passed ? "reset" : fmtPct(rem))))
+      .when(empty, (el) => el.child(div().h(7).flex().items_center()
+        .text_size(11).text_color(t.ansi1 ?? t.blocked ?? "#e5534b")
+        .child(`refills ${backAt(w.resetAt, now)}`)))
+      .when(!empty, (el) => el.child(
+        h_flex().id(idSeed)
+          .on_size_change((sz, cx) => { const wpx = Math.round(sz.width / (settings().zoom || 1)); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
+          .h(7).rounded(4).bg(t.raised).justify_end().overflow_hidden()
+          .when(!passed, (el2) => el2
+            .child(div().h(7).rounded(4).w(fillW).bg(color)))))
+      .when(Boolean(w?.resetAt) && !passed, (el) => el.child(
         div().text_size(10.5).text_color(t.dim).child(fmtReset(w.resetAt)),
       ));
   }
 
-  providerSection(t, idx, entry, def) {
+  providerSection(t, idx, entry, def, pending) {
     const paused = prefs[def.id] === false;
     const p = entry ?? { id: def.id, label: def.label, status: "pending", windows: [], err: null };
     let statusText = "", statusColor = t.dim;
@@ -804,7 +996,7 @@ export default class AiLimits extends View {
       body.push(div().py(4).text_size(11).text_color(t.dim)
         .child("Quota numbers disappear while paused; switching it back on refetches this provider right away."));
     } else if ((p.windows ?? []).length) {
-      p.windows.forEach((w, wi) => body.push(this.barRow(t, `ail-bar-${idx}-${wi}`, w.label, w)));
+      p.windows.forEach((w, wi) => body.push(this.barRow(t, `ail-bar-${idx}-${wi}`, w.label, w, def.id)));
     } else if (hints[p.id]?.[p.status] || (p.err && p.status !== "unavailable")) {
       const text = hints[p.id]?.[p.status] ?? p.err;
       body.push(div().py(4).text_size(11).text_color(t.dim).child(text));
@@ -812,14 +1004,20 @@ export default class AiLimits extends View {
       body.push(div().py(4).text_size(11).text_color(t.dim).child("Waiting for the first lookup…"));
     }
 
+    const pill = planPill(t, entry?.plan);
     return v_flex()
       .id(`ail-section-${idx}`)
       .gap(2)
       .pb(10)
       .child(h_flex().items_center().justify_between().gap(10)
-        .child(div().flex_1().min_w(0).text_size(13).font_semibold().truncate().child(def.label))
+        .child(h_flex().min_w(0).gap(6).items_center()
+          .child(div().min_w(0).text_size(13).font_semibold().truncate().child(def.label))
+          .when(Boolean(pill), (el) => el.child(pill))
+          .when(Boolean(pending), (el) => el.child(this.spinner(t))))
         .child(this.togglePill(t, def.id, !paused, (_e, cx) => this.toggleProvider(def.id, cx))))
       .when(Boolean(statusText), (el) => el.child(div().text_size(10.5).text_color(statusColor).truncate().child(statusText)))
+      .when(Boolean(p.stale), (el) => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.ansi3 ?? "#d9a441")
+        .child(`Last known values${p.staleNote ? ` — ${p.staleNote}` : ""}`)))
       .children(body);
   }
 
@@ -883,10 +1081,13 @@ export default class AiLimits extends View {
         .when(!s, (el) => el.child(
           div().py(4).text_size(11.5).text_color(t.dim).child("Looking up Claude / Codex / Antigravity auth…"),
         ))
-        .when(Boolean(s), (el) => el.children(PROVIDERS.map((def, i) => {
-          const entry = (s.providers ?? []).find((p) => p.id === def.id) ?? null;
-          return this.providerSection(t, i, entry, def);
-        })))
+        .when(Boolean(s), (el) => {
+          const pend = pendingSet();
+          return el.children(PROVIDERS.map((def, i) => {
+            const entry = (s.providers ?? []).find((p) => p.id === def.id) ?? null;
+            return this.providerSection(t, i, entry, def, pend.has(def.id));
+          }));
+        })
       )
       // footer
       .child(h_flex().items_center().pt(10)
