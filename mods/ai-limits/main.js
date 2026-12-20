@@ -60,6 +60,14 @@ let prefsLast = null;     // same CAS guard, for prefs.json
 
 /** @type {Record<string, boolean>} */
 let prefs = { claude: true, codex: true, antigravity: true }; // all on until hydrated
+// Hydration gate: the first probe of every kind waits for hydratePrefs so a
+// provider the user switched off is never fetched on the startup tick (the
+// documented contract: off means no API call, no keychain prompt).
+let prefsReady = false;
+async function waitForPrefs(cx) {
+  // Bounded: hydration is local reads, so 10 s already means something is wrong.
+  for (let i = 0; i < 200 && !prefsReady; i++) await cx.sleep(50);
+}
 
 // Only booleans for the three known ids count; partial maps are merged key by
 // key against the disk backup, so a mangled or stale key can never silently
@@ -150,7 +158,20 @@ function trackedProviders(status) {
 
 function persist(st) {
   if (!dataFile) return;
-  const text = JSON.stringify(st);
+  // Privacy contract (RECIPE "Watch out"): the disk cache holds numbers and
+  // diagnostics — never an account identifier. accountText carries the signed-in
+  // email, so it stays in the in-memory mirror and out of status.json; after a
+  // restart the rows show their numbers immediately and the account text
+  // repopulates with the first poll.
+  const slim = {
+    ts: st?.ts ?? 0,
+    providers: (Array.isArray(st?.providers) ? st.providers : []).map((p) => {
+      const copy = { ...p };
+      delete copy.accountText;
+      return copy;
+    }),
+  };
+  const text = JSON.stringify(slim);
   Promise.resolve()
     .then(() => writeTextFile(dataFile, text, lastWritten))
     .then(() => { lastWritten = text; })
@@ -290,13 +311,24 @@ function redact(text) {
 // options object, so an access token never appears in a command line / process
 // table (the old curl argv did). res.status replaces scraping %{http_code};
 // keep the custom UA/beta flags — providers rate-limit-bucket foreign ones.
-// The runtime fetch has no abort/timeout option, so a hung request is bounded
-// by the runtime's own defaults (same as every other mod's network calls).
-async function httpGet(url, hdrs) {
-  const res = await fetch(url, { headers: hdrs });
-  let json = null;
-  try { json = await res.json(); } catch { /* non-JSON body */ }
-  return { code: res.status, json };
+const FETCH_TIMEOUT_MS = 20_000;
+async function httpGet(url, hdrs, sleep = null) {
+  const pending = fetch(url, { headers: hdrs }).then(async (res) => {
+    let json = null;
+    try { json = await res.json(); } catch { /* non-JSON body */ }
+    return { code: res.status, json };
+  });
+  // The runtime fetch has no abort option, so a hung request is bounded by
+  // racing it against the caller's task timer (cx.sleep threaded down from
+  // refresh). A lost race just fails this provider's fetch — the orphaned
+  // promise stays observed by Promise.race, like every other mod's network calls.
+  if (!sleep) return pending;
+  return Promise.race([
+    pending,
+    sleep(FETCH_TIMEOUT_MS).then(() => {
+      throw new Error(`timeout after ${FETCH_TIMEOUT_MS}ms`);
+    }),
+  ]);
 }
 
 // Normalizes a "used percent + reset" window object from any of the providers.
@@ -335,13 +367,16 @@ function parseClaudeCreds(text) {
   };
 }
 
-async function claudeState() {
+async function claudeState(sleep = null) {
   const st = { id: "claude", label: "Claude Code", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   // 1) plaintext credentials file (created on some platforms/logins)
   let oauth = null;
+  let fileApikey = false;
   try {
-    const c = parseClaudeCreds(await readTextFile(`${home()}/.claude/.credentials.json`));
+    const raw = await readTextFile(`${home()}/.claude/.credentials.json`);
+    const c = parseClaudeCreds(raw);
     if (c) { oauth = c; st.source = "~/.claude/.credentials.json"; }
+    else if (typeof raw === "string" && raw.includes("sk-ant-api")) fileApikey = true;
   } catch { /* absent */ }
   // 2) macOS keychain items Claude Code may use
   if (!oauth) {
@@ -358,6 +393,13 @@ async function claudeState() {
       } catch { /* item missing or locked */ }
     }
   }
+  // An API-key install on a platform without the keychain (Linux/Windows):
+  // the credentials file alone carries the sk-ant-api token. Classify it the
+  // same way as the keychain path above — signed in with a key, not signed out.
+  if (!oauth && fileApikey && st.status !== "apikey") {
+    st.status = "apikey";
+    st.source = st.source ?? "~/.claude/.credentials.json";
+  }
   // account email is plain metadata in ~/.claude.json (display only)
   let email = null;
   try {
@@ -373,7 +415,7 @@ async function claudeState() {
       Authorization: `Bearer ${oauth.accessToken}`,
       "anthropic-beta": OAUTH_BETA,
       "User-Agent": ua,
-    });
+    }, sleep);
     if (code === 200 && json) {
       const five = normWindow(json.five_hour ?? json.session, 18000);      // 5h
       const week = normWindow(json.seven_day ?? json.weekly, 604800);      // 7d
@@ -419,7 +461,7 @@ function parseCodexCreds(text) {
   return { accessToken: t.access_token, accountId: acct };
 }
 
-async function codexState() {
+async function codexState(sleep = null) {
   const st = { id: "codex", label: "Codex", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   let cauth = null;
   try {
@@ -441,7 +483,7 @@ async function codexState() {
   try {
     const hdrs = { Authorization: `Bearer ${cauth.accessToken}` };
     if (cauth.accountId) hdrs["ChatGPT-Account-Id"] = cauth.accountId;
-    const { code, json } = await httpGet(`https://${CODEX_HOST}${CODEX_USAGE_PATH}`, hdrs);
+    const { code, json } = await httpGet(`https://${CODEX_HOST}${CODEX_USAGE_PATH}`, hdrs, sleep);
     const rl = json?.rate_limit;
     if (code === 200 && rl) {
       const add = (w, label, short) => {
@@ -559,8 +601,11 @@ function fmtReset(resetAt) {
   const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const diff = resetAt - Date.now();
   if (diff <= 0) return `resets ${hhmm} · any moment`;
-  const h = Math.floor(diff / 3600000);
-  const m = Math.round((diff % 3600000) / 60000);
+  // Round the whole span first: rounding hours and minutes separately could
+  // print "in 60m" (3599 s → h=0, m=60) instead of "in 1h 0m".
+  const totalMin = Math.round(diff / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
   return `resets ${hhmm} · in ${h > 0 ? `${h}h ` : ""}${m}m`;
 }
 
@@ -606,7 +651,10 @@ function statusLine(p) {
   const name = p.stale
     ? `${p.label} (stale${p.staleNote ? `: ${p.staleNote}` : ""})`
     : p.label;
-  if (p.status === "ok" && p.windows.length) {
+  // `?.` — the snapshot can come from a hand-edited or half-written status.json
+  // whose provider entries lack `windows`; the disk load validates the array
+  // shape but not every entry.
+  if (p.status === "ok" && p.windows?.length) {
     const now = Date.now();
     const ws = p.windows.map((w) => {
       const rem = w.pct == null ? null : clampN(0, 100, 100 - w.pct);
@@ -650,8 +698,11 @@ export default class AiLimits extends View {
     this.barsW = 0;      // measured width for progress-bar fills
     if (checking()) return;
 
-    // Restore the per-provider switches before anything renders from disk.
-    cx.spawn(async (pcx) => { await hydratePrefs(pcx); });
+    // Restore the per-provider switches before anything renders from disk; the
+    // first probe (poller tick / dialog refresh) waits for it via waitForPrefs.
+    cx.spawn(async (pcx) => {
+      try { await hydratePrefs(pcx); } finally { prefsReady = true; }
+    });
 
     // Disk backup survives restarts/hot reloads when the mirror is empty.
     if (!this.s && dataFile) {
@@ -660,7 +711,13 @@ export default class AiLimits extends View {
           const t = await readTextFile(dataFile);
           if (t) {
             const j = JSON.parse(t);
-            if (j && Array.isArray(j.providers)) { lastStatus = j; this.s = j; scx.notify(); }
+            if (j && Array.isArray(j.providers)) {
+              lastStatus = j; this.s = j;
+              // CAS seed: the first persist after a restart must not collide
+              // with the very file we just loaded (expected=null would reject).
+              lastWritten = t;
+              scx.notify();
+            }
           }
         } catch { /* no backup yet */ }
       });
@@ -673,7 +730,11 @@ export default class AiLimits extends View {
       // (window was hidden for a while, or sign-in guidance says "reopen panel").
       const age = Date.now() - (lastStatus?.ts ?? 0);
       if (!lastStatus || age > POLL_MS) {
-        cx.spawn(async (acx) => { await this.refresh(); try { acx.notify(); } catch {} });
+        cx.spawn(async (acx) => {
+          await waitForPrefs(acx);
+          await this.refresh(null, (ms) => acx.sleep(ms));
+          try { acx.notify(); } catch {}
+        });
       }
     } else {
       this.startPoller(cx);
@@ -684,12 +745,13 @@ export default class AiLimits extends View {
 
   startPoller(cx) {
     cx.spawn(async (cx) => {
+      await waitForPrefs(cx);
       for (;;) {
         try {
           // Poll gently while the window is hidden; still refresh when shown.
           const w = window();
           if (!w || w.visible !== false) {
-            await this.refresh();
+            await this.refresh(null, (ms) => cx.sleep(ms));
             cx.notify();
           }
         } catch (e) {
@@ -702,7 +764,22 @@ export default class AiLimits extends View {
     });
   }
 
-  async refresh(only = null) {
+  async refresh(only = null, sleep = null) {
+    // Serialize overlapping refreshes (poll tick + ↻ click + dialog open): each
+    // merges against this.s and persists, and without a queue the slower one
+    // lands its stale merge last, overwriting fresher numbers and flipping the
+    // pending spinner around. Chained, not raced — a failed refresh does not
+    // wedge the queue.
+    const tail = this.refreshTail ?? Promise.resolve();
+    const next = tail.then(
+      () => this.refreshNow(only, sleep),
+      () => this.refreshNow(only, sleep),
+    );
+    this.refreshTail = next.catch(() => { });
+    return next;
+  }
+
+  async refreshNow(only = null, sleep = null) {
     // Only tracked providers are looked up: a provider switched off is not
     // probed at all (no API call, no `agy` run, no keychain prompt) and its
     // previous numbers are dropped from the snapshot. Entries for providers
@@ -716,7 +793,7 @@ export default class AiLimits extends View {
     await Promise.all(ids.map(async (id) => {
       const def = PROVIDERS.find((p) => p.id === id);
       try {
-        results.set(id, await def.run());
+        results.set(id, await def.run(sleep));
       } catch (e) {
         results.set(id, {
           id, label: def.label, status: "error", accountText: "", source: null,
@@ -758,7 +835,7 @@ export default class AiLimits extends View {
 
   startRefresh(cx, ids = null) {
     // The click's sync cx only lives for this frame; the task owns its own.
-    cx.spawn(async (acx) => { await this.refresh(ids); try { acx.notify(); } catch {} });
+    cx.spawn(async (acx) => { await this.refresh(ids, (ms) => acx.sleep(ms)); try { acx.notify(); } catch {} });
   }
 
   openDetail() {
