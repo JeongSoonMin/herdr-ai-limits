@@ -2,7 +2,9 @@
 
 AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Claude Code, OpenAI Codex and Google Antigravity** quotas in one macmon-style chip (full-name rows with remaining-% gauges), plus a detail dialog.
 
-![AI limits](preview.png)
+![AI limits intro card](preview.png)
+
+*The image above is the intro card — headline, feature pills and a live screenshot — and the preview the Herdr gallery shows.*
 
 ## What you see
 
