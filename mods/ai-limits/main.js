@@ -741,25 +741,37 @@ export default class AiLimits extends View {
     }
   }
 
-  close() { /* nothing held outside gpui state */ }
+  close() { this.pollerClosed = true; }
 
   startPoller(cx) {
     cx.spawn(async (cx) => {
       await waitForPrefs(cx);
       for (;;) {
+        if (this.pollerClosed) break;
         try {
           // Poll gently while the window is hidden; still refresh when shown.
           const w = window();
           if (!w || w.visible !== false) {
             await this.refresh(null, (ms) => cx.sleep(ms));
-            cx.notify();
+            // Isolate notify(): a stale-context throw here must not kill the
+            // only poller — init does not re-run for an already-mounted view
+            // after a hot reload, so a break here meant polling stopped for
+            // good (observed: status.json frozen 12h after one refresh).
+            try { cx.notify(); } catch { /* view replaced; keep polling */ }
           }
-        } catch (e) {
-          // A replaced/closed build throws on the next cx use: end the loop.
-          const msg = String(e?.message ?? e);
-          if (/no longer valid|reloaded|closed/i.test(msg)) break;
+        } catch {
+          // A transient failure must not kill the poller either; fall through
+          // to the inter-tick sleep and try again next tick.
         }
-        await cx.sleep(POLL_MS);
+        if (this.pollerClosed) break;
+        try {
+          await cx.sleep(POLL_MS);
+        } catch {
+          // cx is stale (view reloaded): fall back to a process sleep so the
+          // loop survives instead of dying on the timer.
+          try { await exec("sleep", [String(Math.ceil(POLL_MS / 1000))]); }
+          catch { break; } // no timer at all: stop rather than spin
+        }
       }
     });
   }
