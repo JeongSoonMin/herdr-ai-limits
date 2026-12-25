@@ -1,5 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import * as L from "./logic.js";
 import { appHome, checking, closeOverlay, exec, home, openOverlay, props, readTextFile, settings, setShared, shared, theme, window, writeTextFile } from "herdr";
 
 // AI coding-agent usage limits for Claude Code, OpenAI Codex and Google
@@ -36,10 +37,6 @@ const PENDING_TTL = 60_000;
 const SPINNER_ICON = "mods/workspace-chrome/spinner.svg";
 let pendingMirror = [];   // fallback when the shared store is unavailable
 const KEEP_MISSING_MS = 30 * 60_000; // a failed poll keeps last known numbers this long
-/** @type {Record<string, string>} */
-const LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
-// registry order; also the row order in the dialog's provider switches
-const ALL_IDS = ["claude", "codex", "antigravity"];
 
 let UA_CACHE = null;      // module scope: one `claude --version` per source version
 let lastStatus = null;    // module mirror so hot-reloaded copies render instantly
@@ -72,28 +69,11 @@ async function waitForPrefs(cx) {
 // Only booleans for the three known ids count; partial maps are merged key by
 // key against the disk backup, so a mangled or stale key can never silently
 // mute a provider (an entry under an unknown key is ignored outright).
-const sanitizePrefs = (v) => {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  /** @type {Record<string, boolean>} */
-  const out = {};
-  let known = 0;
-  for (const id of ALL_IDS) {
-    if (typeof v[id] === "boolean") { out[id] = v[id]; known += 1; }
-  }
-  return known ? out : null;
-};
-
-const prefsBlob = () => ({
-  claude: prefs.claude !== false,
-  codex: prefs.codex !== false,
-  antigravity: prefs.antigravity !== false,
-});
-
 function savePrefs(next) {
   prefs = { ...next };
-  setShared(PREFS_KEY, prefsBlob());
+  setShared(PREFS_KEY, L.prefsBlob(prefs));
   if (!prefsFile) return;
-  const text = JSON.stringify(prefsBlob(), null, 1);
+  const text = JSON.stringify(L.prefsBlob(prefs), null, 1);
   Promise.resolve()
     .then(() => writeTextFile(prefsFile, text, prefsLast))
     .then(() => { prefsLast = text; })
@@ -106,7 +86,7 @@ function savePrefs(next) {
 }
 
 function setProvider(id, on) {
-  if (!ALL_IDS.includes(id)) return;
+  if (!L.ALL_IDS.includes(id)) return;
   savePrefs({ ...prefs, [id]: on });
 }
 
@@ -122,25 +102,25 @@ function pendingSet() {
   try { payload = shared(PENDING_KEY); } catch { /* store unavailable */ }
   const fresh = Array.isArray(payload) && Date.now() - (payload[0] ?? 0) <= PENDING_TTL;
   const src = fresh ? payload[1] : pendingMirror;
-  return new Set(Array.isArray(src) ? src.filter((id) => ALL_IDS.includes(id)) : []);
+  return new Set(Array.isArray(src) ? src.filter((id) => L.ALL_IDS.includes(id)) : []);
 }
 
 // Startup hydration: shared store first per key, disk backup fills the gaps.
 async function hydratePrefs(cx) {
   let store = null;
-  try { store = sanitizePrefs(shared(PREFS_KEY)); } catch { /* store unavailable */ }
+  try { store = L.sanitizePrefs(shared(PREFS_KEY)); } catch { /* store unavailable */ }
   let file = null;
   if (prefsFile) {
     try {
       const t = await readTextFile(prefsFile);
       prefsLast = t ?? null; // CAS expectation for the next write
-      if (t) file = sanitizePrefs(JSON.parse(t));
+      if (t) file = L.sanitizePrefs(JSON.parse(t));
     } catch { /* no backup yet */ }
   }
   if (!store && !file) return;
   /** @type {Record<string, boolean>} */
   const next = {};
-  for (const id of ALL_IDS) {
+  for (const id of L.ALL_IDS) {
     const v = store?.[id] ?? file?.[id];
     next[id] = typeof v === "boolean" ? v : true;
   }
@@ -150,12 +130,6 @@ async function hydratePrefs(cx) {
 }
 
 // The sidebar shows only tracked providers; a paused one drops out of the chip.
-function trackedProviders(status) {
-  const list = status?.providers;
-  if (!Array.isArray(list)) return [];
-  return list.filter((p) => p && prefs[p.id] !== false);
-}
-
 function persist(st) {
   if (!dataFile) return;
   // Privacy contract (RECIPE "Watch out"): the disk cache holds numbers and
@@ -186,31 +160,7 @@ function persist(st) {
 // Snapshot a view should render: its own copy unless another instance refreshed
 // more recently — every refresh writes the module mirror before pinging
 // setShared(), so a ping-triggered re-render picks up the newest numbers.
-function freshStatus(view) {
-  const m = lastStatus, v = view.s;
-  if (!m) return v;
-  if (!v) return m;
-  return (m.ts ?? 0) >= (v.ts ?? 0) ? m : v;
-}
-
 // --- macmon-style visual helpers -------------------------------------------
-
-const clampN = (min, max, v) => Math.max(min, Math.min(max, v));
-
-// macmon-style severity tone: the row keeps the provider's base color until
-// usage is severe — amber at >=75% used, red at >=90% used (the macmon
-// template's pctTone thresholds).
-function pctTone(t, pct, baseColor) {
-  if (pct >= 90) return t.ansi1 ?? t.blocked ?? baseColor;
-  if (pct >= 75) return t.ansi3 ?? t.done ?? baseColor;
-  return baseColor;
-}
-
-function providerBase(t, id) {
-  if (id === "claude") return t.ansi4 ?? t.accent ?? t.foreground; // blue
-  if (id === "codex") return t.ansi5 ?? t.accent ?? t.foreground;   // violet
-  return t.ansi2 ?? t.done ?? t.foreground;                          // green
-}
 
 // Small plan badge (Free / Pro / Plus / …) next to a provider name — the
 // provider state carries whatever plan the provider reports (Claude
@@ -234,48 +184,8 @@ function planPill(t, plan) {
 
 // The provider's live limit with the most used (sandglass "tightest");
 // windows whose reset has passed are skipped.
-function tightestWindow(p, now) {
-  let best = null;
-  for (const w of p?.windows ?? []) {
-    if (!w || (w.resetAt && w.resetAt <= now)) continue;
-    if (best === null || w.pct > best.pct) best = w;
-  }
-  return best;
-}
-
-// When a limit runs out if it keeps being used as fast as it has been since
-// the window began: ms from now, or null when it lasts until its reset (or the
-// window is too young / too little used to tell). Thresholds follow sandglass.
-const RUN_OUT_MIN_ELAPSED = 0.1;
-const RUN_OUT_MIN_USED = 5;
-const RUN_OUT_MARGIN = 0.1;
-function runsOutIn(w, now) {
-  if (!w?.durationSec || !w.resetAt) return null;
-  const untilReset = w.resetAt - now;
-  const elapsedMs = w.durationSec * 1000 - untilReset;
-  const used = w.pct;
-  const left = 100 - used;
-  if (untilReset <= 0 || left <= 0 ||
-      elapsedMs < w.durationSec * 1000 * RUN_OUT_MIN_ELAPSED ||
-      used < RUN_OUT_MIN_USED) return null;
-  const inMs = (left / used) * elapsedMs;
-  return inMs < untilReset - w.durationSec * 1000 * RUN_OUT_MARGIN ? inMs : null;
-}
 
 // Short countdown for run-out warnings: 42m, 3h 12m, 4d 2h.
-function fmtDur(ms) {
-  const seconds = Math.round(ms / 1000);
-  if (seconds <= 0) return "0m";
-  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
-}
-
-function runOutText(inMs) {
-  return `about ${fmtDur(Math.max(60_000, inMs))} left at the current pace`;
-}
-
 async function claudeVersion() {
   if (UA_CACHE) return UA_CACHE;
   let v = "2.1.80";
@@ -289,23 +199,6 @@ async function claudeVersion() {
 }
 
 // --- generic helpers ----------------------------------------------------------
-
-function num(x) { return typeof x === "number" && isFinite(x) ? x : null; }
-
-// Masks anything token-shaped in text headed for persist()/the UI: a failed
-// transport can echo request details, and error strings must never carry a
-// credential (README privacy contract).
-function redact(text) {
-  const rules = [
-    /\bBearer\s+\S+/gi,
-    /\bsk-ant-[A-Za-z0-9_-]+/g,
-    /\bsk-[A-Za-z0-9_-]{20,}/g,
-    /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g,
-  ];
-  let s = String(text ?? "");
-  for (const re of rules) s = s.replace(re, "[redacted]");
-  return s;
-}
 
 // One GET per provider via the runtime `fetch`: custom headers ride in the
 // options object, so an access token never appears in a command line / process
@@ -335,37 +228,7 @@ async function httpGet(url, hdrs, sleep = null) {
 // durationSec (the window's length) powers the sandglass-style early-run-out
 // warning: Codex reports it per window, Claude and Antigravity get it from the
 // known window kinds via the fallback argument.
-function normWindow(w, fallbackDurationSec = null) {
-  if (!w || typeof w !== "object") return null;
-  const pct = num(w.utilization) ?? num(w.used_percentage) ?? num(w.percent);
-  if (pct == null) return null;
-  let resetAt = null;
-  const r = w.resets_at ?? w.reset_at ?? w.resetsAt ?? null;
-  if (typeof r === "number") resetAt = r > 1e12 ? r : r * 1000; // epoch s or ms
-  else if (typeof r === "string") { const t = Date.parse(r); if (!isNaN(t)) resetAt = t; }
-  const d = num(w.limit_window_seconds) ?? num(w.duration_sec) ?? num(w.durationSec) ?? fallbackDurationSec;
-  return {
-    pct: Math.max(0, Math.min(100, pct)),
-    resetAt,
-    durationSec: d != null && d > 0 ? d : null,
-  };
-}
-
 // --- provider: Claude Code -----------------------------------------------------
-
-function parseClaudeCreds(text) {
-  if (!text) return null;
-  let j;
-  try { j = JSON.parse(text); } catch { return null; }
-  const o = j?.claudeAiOauth ?? (typeof j?.accessToken === "string" ? j : null);
-  if (!o || typeof o.accessToken !== "string" || !o.accessToken) return null;
-  // An API key is not an OAuth token: the usage endpoint rejects it.
-  if (o.accessToken.startsWith("sk-ant-api")) return null;
-  return {
-    accessToken: o.accessToken,
-    subscriptionType: typeof o.subscriptionType === "string" ? o.subscriptionType : null,
-  };
-}
 
 async function claudeState(sleep = null) {
   const st = { id: "claude", label: "Claude Code", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
@@ -374,7 +237,7 @@ async function claudeState(sleep = null) {
   let fileApikey = false;
   try {
     const raw = await readTextFile(`${home()}/.claude/.credentials.json`);
-    const c = parseClaudeCreds(raw);
+    const c = L.parseClaudeCreds(raw);
     if (c) { oauth = c; st.source = "~/.claude/.credentials.json"; }
     else if (typeof raw === "string" && raw.includes("sk-ant-api")) fileApikey = true;
   } catch { /* absent */ }
@@ -385,7 +248,7 @@ async function claudeState(sleep = null) {
         const r = await exec("security", ["find-generic-password", "-s", svc, "-w"], { timeout: 8000 });
         const v = (r?.stdout ?? "").trim();
         if (!v) continue;
-        const c = parseClaudeCreds(v);
+        const c = L.parseClaudeCreds(v);
         if (c) { oauth = c; st.source = `keychain:${svc}`; break; }
         if (st.status === "none" && v.startsWith("sk-ant-api")) {
           st.status = "apikey"; st.source = `keychain:${svc}`;
@@ -417,16 +280,7 @@ async function claudeState(sleep = null) {
       "User-Agent": ua,
     }, sleep);
     if (code === 200 && json) {
-      const five = normWindow(json.five_hour ?? json.session, 18000);      // 5h
-      const week = normWindow(json.seven_day ?? json.weekly, 604800);      // 7d
-      if (five) st.windows.push({ short: "5h", label: "Current session (5-hour window)", ...five });
-      if (week) st.windows.push({ short: "weekly", label: "Current week", ...week });
-      for (const m of Array.isArray(json.limits) ? json.limits : []) {
-        const w = normWindow(m, 604800); // model-scoped limits are weekly
-        if (!w) continue;
-        const name = m?.display_name ?? m?.modelDisplayName ?? m?.model ?? null;
-        st.windows.push({ short: "wk", label: `Weekly${typeof name === "string" && name ? ` · ${name}` : ""}`, ...w });
-      }
+      st.windows.push(...L.claudeUsageWindows(json));
       st.status = "ok";
       st.accountText = `claude.ai subscription${oauth.subscriptionType ? ` · ${oauth.subscriptionType}` : ""}${email ? ` · ${email}` : ""}`;
     } else if (code === 429) {
@@ -438,7 +292,7 @@ async function claudeState(sleep = null) {
       st.status = "error"; st.err = `HTTP ${Number.isFinite(code) ? code : "?"}${t}`;
     }
   } catch (e) {
-    st.status = "error"; st.err = redact(String(e?.message ?? e)).slice(0, 120);
+    st.status = "error"; st.err = L.redact(String(e?.message ?? e)).slice(0, 120);
   }
   if (st.source && email && !st.accountText) st.accountText += ` · ${email}`;
   return st;
@@ -446,26 +300,13 @@ async function claudeState(sleep = null) {
 
 // --- provider: OpenAI Codex ----------------------------------------------------
 
-function parseCodexCreds(text) {
-  if (!text) return null;
-  let j;
-  try { j = JSON.parse(text); } catch { return null; }
-  const t = j?.tokens ?? (typeof j?.access_token === "string" ? j : null);
-  if (!t || typeof t.access_token !== "string" || !t.access_token) return null;
-  // A plain OpenAI API key cannot read ChatGPT-plan quotas.
-  // ChatGPT OAuth access tokens are JWTs (three dot-separated parts); a bare
-  // API key cannot read plan quotas- treat non-JWT values as no creds.
-  const tok = t.access_token;
-  if (!(typeof tok === "string" && tok.startsWith("eyJ") && tok.split(".").length === 3)) return null;
-  const acct = typeof t.account_id === "string" && t.account_id ? t.account_id : null;
-  return { accessToken: t.access_token, accountId: acct };
-}
+// --- provider: Google Antigravity ----------------------------------------------
 
 async function codexState(sleep = null) {
   const st = { id: "codex", label: "Codex", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
   let cauth = null;
   try {
-    const c = parseCodexCreds(await readTextFile(`${home()}/.codex/auth.json`));
+    const c = L.parseCodexCreds(await readTextFile(`${home()}/.codex/auth.json`));
     if (c) { cauth = c; st.source = "~/.codex/auth.json"; }
   } catch { /* absent */ }
   if (!cauth) {
@@ -473,7 +314,7 @@ async function codexState(sleep = null) {
       const r = await exec("security", ["find-generic-password", "-s", "Codex Auth", "-w"], { timeout: 8000 });
       const v = (r?.stdout ?? "").trim();
       if (v) {
-        const c = parseCodexCreds(v);
+        const c = L.parseCodexCreds(v);
         if (c) { cauth = c; st.source = "keychain:Codex Auth"; }
         else if (v.startsWith("sk") && v.length > 12) { st.status = "apikey"; st.source = "keychain:Codex Auth"; }
       }
@@ -486,36 +327,8 @@ async function codexState(sleep = null) {
     const { code, json } = await httpGet(`https://${CODEX_HOST}${CODEX_USAGE_PATH}`, hdrs, sleep);
     const rl = json?.rate_limit;
     if (code === 200 && rl) {
-      const add = (w, label, short) => {
-        const n = normWindow(w);
-        if (n) st.windows.push({ short, label, ...n });
-      };
-      // Window labels come from the limit length when present (the endpoint's
-      // primary/secondary order has been observed both ways).
-      const winLabel = (w, fallbackShort) => {
-        const sec = num(w?.limit_window_seconds);
-        if (sec != null && sec <= 21600) return ["5h", "Session window"];
-        if (sec != null && sec >= 172800) return ["weekly", "Weekly window"];
-        if (sec != null) return [`${Math.round(sec / 3600)}h`, `Window (${Math.round(sec / 3600)}h)`];
-        return [fallbackShort, fallbackShort === "5h" ? "Session window" : "Weekly window"];
-      };
-      for (const key of ["primary_window", "secondary_window"]) {
-        const w = rl[key];
-        if (!w) continue;
-        const [short, label] = winLabel(w, key === "primary_window" ? "5h" : "weekly");
-        add(w, label, short);
-      }
-      // Per-model / code-review extras: shape varies between CLI versions —
-      // render whatever parses as a plain window and skip the rest.
-      for (const m of Array.isArray(rl.additional_rate_limits) ? rl.additional_rate_limits : []) {
-        const w = normWindow(m);
-        if (!w) continue;
-        const name = m?.model_name ?? m?.display_name ?? m?.rate_limit_type ?? null;
-        st.windows.push({ short: "extra", label: `Additional${typeof name === "string" && name ? ` · ${name}` : ""}`, ...w });
-      }
-      const cr = normWindow(rl.code_review_rate_limit);
-      if (cr) st.windows.push({ short: "cr", label: "Code review", ...cr });
-      if (st.windows.length) {
+      st.windows.push(...L.codexUsageWindows(rl));
+    if (st.windows.length) {
         st.status = "ok";
         st.plan = typeof rl.plan_type === "string" ? rl.plan_type : null;
         st.accountText = `ChatGPT plan quota${rl.plan_type ? ` · ${rl.plan_type}` : ""}${typeof rl.email === "string" && rl.email ? ` · ${rl.email}` : ""}`;
@@ -532,12 +345,10 @@ async function codexState(sleep = null) {
       st.status = "error"; st.err = `HTTP ${Number.isFinite(code) ? code : "?"}`;
     }
   } catch (e) {
-    st.status = "error"; st.err = redact(String(e?.message ?? e)).slice(0, 120);
+    st.status = "error"; st.err = L.redact(String(e?.message ?? e)).slice(0, 120);
   }
   return st;
 }
-
-// --- provider: Google Antigravity ----------------------------------------------
 
 async function agyState() {
   // The usage payload carries no plan/tier field, so plan stays null here.
@@ -550,7 +361,7 @@ async function agyState() {
     catch (e) {
       const m = String(e?.message ?? e);
       if (/not found|ENOENT|no such file/i.test(m)) continue; // missing at this path; try the next candidate
-      launchErr = redact(m); break; // binary exists but failed for real: report that, not "not installed"
+      launchErr = L.redact(m); break; // binary exists but failed for real: report that, not "not installed"
     }
   }
   if (!launched && !r) {
@@ -565,25 +376,11 @@ async function agyState() {
     st.status = "none";
     st.err = /sign[- ]?in|log ?in|auth/i.test(text)
       ? "Not signed in — run `agy login` with your Google account."
-      : redact(text.split("\n")[0] || "agy usage returned no data.").slice(0, 140);
+      : L.redact(text.split("\n")[0] || "agy usage returned no data.").slice(0, 140);
     return st;
   }
-  const groups = j?.command?.data?.groups;
-  if (!Array.isArray(groups)) { st.status = "none"; st.err = "Unexpected agy usage payload."; return st; }
-  for (const g of groups) {
-    for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
-      const rem = num(b?.remaining_fraction);
-      if (rem == null) continue;
-      const pct = Math.max(0, Math.min(100, (1 - rem) * 100)); // API reports remaining
-      let resetAt = null;
-      if (typeof b?.reset_time === "string") { const t = Date.parse(b.reset_time); if (!isNaN(t)) resetAt = t; }
-      const win = typeof b?.window === "string" ? b.window : "";
-      const short = /week/i.test(win) || /week/i.test(b?.name ?? "") ? "weekly"
-        : /5|hour|session/i.test(win) || /five/i.test(b?.name ?? "") ? "5h" : "quota";
-      const durationSec = short === "weekly" ? 604800 : short === "5h" ? 18000 : null;
-      st.windows.push({ short, label: b?.name ?? g?.name ?? "Quota", pct, resetAt, durationSec });
-    }
-  }
+  if (!Array.isArray(j?.command?.data?.groups)) { st.status = "none"; st.err = "Unexpected agy usage payload."; return st; }
+  st.windows.push(...L.agyUsageWindows(j));
   if (!st.windows.length) { st.status = "none"; st.err = "No quota buckets in the response."; return st; }
   st.status = "ok";
   st.source = "agy usage --json";
@@ -593,89 +390,6 @@ async function agyState() {
 
 // --- formatting helpers --------------------------------------------------------
 
-function fmtPct(p) { return p == null ? "—" : `${Math.round(p)}%`; }
-
-function fmtReset(resetAt) {
-  if (!resetAt) return "";
-  const d = new Date(resetAt);
-  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  const diff = resetAt - Date.now();
-  if (diff <= 0) return `resets ${hhmm} · any moment`;
-  // Round the whole span first: rounding hours and minutes separately could
-  // print "in 60m" (3599 s → h=0, m=60) instead of "in 1h 0m".
-  const totalMin = Math.round(diff / 60000);
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return `resets ${hhmm} · in ${h > 0 ? `${h}h ` : ""}${m}m`;
-}
-
-const DAY_MS = 86_400_000;
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-// When a used-up limit is back, short enough to sit where its bar was (sandglass):
-// "22:40" today, "Fri 09:05" within a week, else "Dec 11".
-function backAt(at, now = Date.now()) {
-  if (!at) return "";
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return "";
-  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  const dayStart = (x) => { const q = new Date(x); return new Date(q.getFullYear(), q.getMonth(), q.getDate()).getTime(); };
-  const days = Math.round((dayStart(at) - dayStart(now)) / DAY_MS);
-  if (days <= 0) return time;
-  if (days < 7) return `${WEEKDAYS[d.getDay()]} ${time}`;
-  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
-}
-
-function agoLabel(ts) {
-  if (!ts) return "never";
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  return `${Math.floor(m / 60)}h ${m % 60}m ago`;
-}
-
-// Absolute local clock stamp ("16:32:05") — when the numbers were last checked.
-function clockLabel(ts) {
-  if (!ts) return "never";
-  const d = new Date(ts);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-// One compact line per provider for the chip tooltip, including the refill time
-// of empty limits and any early-run-out warning.
-function statusLine(p) {
-  if (!p) return "";
-  const name = p.stale
-    ? `${p.label} (stale${p.staleNote ? `: ${p.staleNote}` : ""})`
-    : p.label;
-  // `?.` — the snapshot can come from a hand-edited or half-written status.json
-  // whose provider entries lack `windows`; the disk load validates the array
-  // shape but not every entry.
-  if (p.status === "ok" && p.windows?.length) {
-    const now = Date.now();
-    const ws = p.windows.map((w) => {
-      const rem = w.pct == null ? null : clampN(0, 100, 100 - w.pct);
-      let line = `${w.short} ${fmtPct(rem)}`;
-      if (rem != null && rem <= 0 && w.resetAt && w.resetAt > now) line += ` (refills ${backAt(w.resetAt, now)})`;
-      else if (w.resetAt) line += ` (${fmtReset(w.resetAt).replace("resets ", "")})`;
-      const out = runsOutIn(w, now);
-      if (out !== null) line += ` — ${runOutText(out).toLowerCase()}`;
-      return line;
-    }).join(" · ");
-    return `${name}: ${ws}`;
-  }
-  if (p.err) return `${name}: ${p.err}`;
-  const hints = {
-    apikey: "API-key mode — no subscription limits",
-    none: "Not signed in",
-    unavailable: "CLI not installed",
-  };
-  return `${name}: ${hints[p.status] ?? p.status}`;
-}
-
 // --- provider registry -----------------------------------------------------
 
 // One entry per provider: the render label, the state probe, and the id the
@@ -683,9 +397,9 @@ function statusLine(p) {
 // not probed by refresh() and drops out of the sidebar chip; its section still
 // renders (paused) so the switch stays reachable.
 const PROVIDERS = [
-  { id: "claude", label: LABELS.claude, run: claudeState },
-  { id: "codex", label: LABELS.codex, run: codexState },
-  { id: "antigravity", label: LABELS.antigravity, run: agyState },
+  { id: "claude", label: L.LABELS.claude, run: claudeState },
+  { id: "codex", label: L.LABELS.codex, run: codexState },
+  { id: "antigravity", label: L.LABELS.antigravity, run: agyState },
 ];
 
 // --- the mod -------------------------------------------------------------------
@@ -797,7 +511,7 @@ export default class AiLimits extends View {
     // previous numbers are dropped from the snapshot. Entries for providers
     // with an in-flight refresh are kept unchanged so a single-provider toggle
     // cannot blank the other rows.
-    const on = ALL_IDS.filter((id) => prefs[id] !== false);
+    const on = L.ALL_IDS.filter((id) => prefs[id] !== false);
     const ids = (only ?? on).filter((id) => on.includes(id));
     const results = new Map();
     let inflight = ids.slice();
@@ -809,7 +523,7 @@ export default class AiLimits extends View {
       } catch (e) {
         results.set(id, {
           id, label: def.label, status: "error", accountText: "", source: null,
-          err: redact(String(e?.message ?? e)).slice(0, 120), windows: [], plan: null,
+          err: L.redact(String(e?.message ?? e)).slice(0, 120), windows: [], plan: null,
         });
       }
       inflight = inflight.filter((x) => x !== id);
@@ -839,7 +553,7 @@ export default class AiLimits extends View {
     lastStatus = next;
     persist(next);
     // Cross-view broadcast (same trick as the prefs toggle): setShared re-renders
-    // every mounted copy and each render reads through freshStatus(), so a
+    // every mounted copy and each render reads through L.freshStatus(), so a
     // dialog-side "Refresh now" moves the sidebar chip's clock in the same frame
     // instead of waiting for its next poll tick. Payload stays tiny on purpose.
     try { setShared(STATUS_PING, next.ts); } catch { /* store unavailable */ }
@@ -891,21 +605,21 @@ export default class AiLimits extends View {
 
   chipMetricRow(t, p, stale, pending) {
     const now = Date.now();
-    const w = tightestWindow(p, now) ?? (p.windows ?? [])[0] ?? null;
+    const w = L.tightestWindow(p, now) ?? (p.windows ?? [])[0] ?? null;
     const pct = w?.pct ?? null;
-    const rem = pct == null ? null : clampN(0, 100, 100 - pct);
-    const color = pct == null ? (t.muted ?? t.dim) : pctTone(t, pct, providerBase(t, p.id));
-    const trackPx = clampN(100, 420, Math.round(this.measuredWidth ?? 244) - 24);
+    const rem = pct == null ? null : L.clampN(0, 100, 100 - pct);
+    const color = pct == null ? (t.muted ?? t.dim) : L.pctTone(t, pct, L.providerBase(t, p.id));
+    const trackPx = L.clampN(100, 420, Math.round(this.measuredWidth ?? 244) - 24);
     const passed = Boolean(w?.resetAt) && w.resetAt <= now;
     // Right-anchored remaining gauge: the filled bar shrinks toward the right
     // edge as the window is consumed.
-    const fillPx = passed || rem == null || rem <= 0 ? 0 : clampN(2, trackPx, Math.round((trackPx * rem) / 100));
-    const out = passed ? null : runsOutIn(w, now);
+    const fillPx = passed || rem == null || rem <= 0 ? 0 : L.clampN(2, trackPx, Math.round((trackPx * rem) / 100));
+    const out = passed ? null : L.runsOutIn(w, now);
     const pill = planPill(t, p.plan);
     return v_flex()
       .id(`ail-metric-${p.id}`)
       .gap(3)
-      .tooltip(statusLine(p))
+      .tooltip(L.statusLine(p))
       .when(Boolean(stale), (el) => el.opacity(0.82))
       .child(h_flex().items_center().justify_between().gap(6)
         .child(h_flex().min_w(0).gap(4).items_center()
@@ -916,21 +630,21 @@ export default class AiLimits extends View {
           .when(!pending && out !== null, (el) => el
             .child(div().size(5).flex_none().rounded(3).bg(t.ansi3 ?? "#d9a441")))
           .child(div().text_size(11.5).font_medium().text_color(color)
-            .child(passed ? "reset" : fmtPct(rem)))))
+            .child(passed ? "reset" : L.fmtPct(rem)))))
       .child(h_flex().w(trackPx).h(4).rounded(2).bg(t.hover).overflow_hidden().justify_end()
         .when(fillPx > 0, (el) => el.child(div().w(fillPx).h(4).rounded(2).bg(color))));
   }
 
   renderChip(t) {
-    const s = freshStatus(this);
+    const s = L.freshStatus(lastStatus, this.s);
     // Paused providers disappear from the chip entirely — that is a property
     // of their switch, not of whether a snapshot happened to contain them.
-    const providers = trackedProviders(s);
-    const trackedIds = ALL_IDS.filter((id) => prefs[id] !== false);
-    let titleTip = `AI usage limits · ${ALL_IDS.map((id) => LABELS[id]).join(" / ")} · polls every 5m`;
-    if (trackedIds.length < ALL_IDS.length) {
+    const providers = L.trackedProviders(s, prefs);
+    const trackedIds = L.ALL_IDS.filter((id) => prefs[id] !== false);
+    let titleTip = `AI usage limits · ${L.ALL_IDS.map((id) => L.LABELS[id]).join(" / ")} · polls every 5m`;
+    if (trackedIds.length < L.ALL_IDS.length) {
       titleTip = trackedIds.length
-        ? `AI usage limits · showing ${trackedIds.map((id) => LABELS[id]).join(" / ")} · polls every 5m`
+        ? `AI usage limits · showing ${trackedIds.map((id) => L.LABELS[id]).join(" / ")} · polls every 5m`
         : "AI usage limits · every provider is paused · polls every 5m";
     }
 
@@ -960,8 +674,8 @@ export default class AiLimits extends View {
     if (s) {
       footer = h_flex().pt(2).items_center().text_size(11)
         .child(div().text_color(t.dim).truncate()
-          .tooltip(agoLabel(s.ts))
-          .child(`last check ${clockLabel(s.ts)}${snapStale ? " · stale" : ""}`));
+          .tooltip(L.agoLabel(s.ts))
+          .child(`last check ${L.clockLabel(s.ts)}${snapStale ? " · stale" : ""}`));
     }
 
     let bodyContent;
@@ -1005,8 +719,8 @@ export default class AiLimits extends View {
   barRow(t, idSeed, label, w, baseId) {
     const now = Date.now();
     const pct = w?.pct ?? null;
-    const rem = pct == null ? null : clampN(0, 100, 100 - pct);
-    const color = pct == null ? t.dim : pctTone(t, pct, providerBase(t, baseId));
+    const rem = pct == null ? null : L.clampN(0, 100, 100 - pct);
+    const color = pct == null ? t.dim : L.pctTone(t, pct, L.providerBase(t, baseId));
     const mw = this.measuredWidth ?? 0;
     const trackPx = this.barsW > 0 ? this.barsW
       : (mw >= 124 ? Math.min(420, Math.max(100, Math.round(mw - 24))) : 0);
@@ -1015,7 +729,7 @@ export default class AiLimits extends View {
     const fillW = trackPx > 0 && rem != null && rem > 0 ? Math.max(2, Math.round((trackPx * rem) / 100)) : 0;
     const passed = Boolean(w?.resetAt) && w.resetAt <= now;
     const empty = !passed && rem != null && rem <= 0 && Boolean(w?.resetAt);
-    const out = passed ? null : runsOutIn(w, now);
+    const out = passed ? null : L.runsOutIn(w, now);
     const warn = t.ansi3 ?? "#d9a441";
     return v_flex()
       .gap(4)
@@ -1025,13 +739,13 @@ export default class AiLimits extends View {
           .when(out !== null, (el) => el
             .child(div().size(5).flex_none().rounded(3).bg(warn)))
           .child(div().min_w(0).text_size(12).font_medium().truncate()
-            .tooltip(out !== null ? `${label}\n${runOutText(out)}` : label)
+            .tooltip(out !== null ? `${label}\n${L.runOutText(out)}` : label)
             .child(label)))
         .child(div().text_size(12).font_semibold().text_color(passed ? t.dim : color)
-          .child(passed ? "reset" : fmtPct(rem))))
+          .child(passed ? "reset" : L.fmtPct(rem))))
       .when(empty, (el) => el.child(div().h(7).flex().items_center()
         .text_size(11).text_color(t.ansi1 ?? t.blocked ?? "#e5534b")
-        .child(`refills ${backAt(w.resetAt, now)}`)))
+        .child(`refills ${L.backAt(w.resetAt, now)}`)))
       .when(!empty, (el) => el.child(
         h_flex().id(idSeed)
           .on_size_change((sz, cx) => { const wpx = Math.round(sz.width / (settings().zoom || 1)); if (Math.abs(wpx - this.barsW) >= 2) { this.barsW = wpx; cx.notify(); } })
@@ -1039,7 +753,7 @@ export default class AiLimits extends View {
           .when(!passed, (el2) => el2
             .child(div().h(7).rounded(4).w(fillW).bg(color)))))
       .when(Boolean(w?.resetAt) && !passed, (el) => el.child(
-        div().text_size(10.5).text_color(t.dim).child(fmtReset(w.resetAt)),
+        div().text_size(10.5).text_color(t.dim).child(L.fmtReset(w.resetAt)),
       ));
   }
 
@@ -1111,7 +825,7 @@ export default class AiLimits extends View {
   }
 
   togglePill(t, id, on, action) {
-    const label = LABELS[id] ?? id;
+    const label = L.LABELS[id] ?? id;
     return h_flex()
       .id(`ail-toggle-${id}`)
       .px(9)
@@ -1132,7 +846,7 @@ export default class AiLimits extends View {
   }
 
   toggleProvider(id, cx) {
-    if (!ALL_IDS.includes(id)) return;
+    if (!L.ALL_IDS.includes(id)) return;
     const wasOn = prefs[id] !== false;
     setProvider(id, !wasOn);
     // setShared re-renders every copy of this mod (sidebar chip included), so
@@ -1144,7 +858,7 @@ export default class AiLimits extends View {
 
   renderDetail(t) {
     const p = props() ?? {};
-    const s = freshStatus(this);
+    const s = L.freshStatus(lastStatus, this.s);
     const self = this;
 
     return v_flex()
@@ -1181,8 +895,8 @@ export default class AiLimits extends View {
       // footer
       .child(h_flex().items_center().pt(10)
         .child(div().flex_1().text_size(10).text_color(t.dim).truncate()
-          .tooltip(s ? agoLabel(s.ts) : "")
-          .child(s ? `last check ${clockLabel(s.ts)}` : ""))
+          .tooltip(s ? L.agoLabel(s.ts) : "")
+          .child(s ? `last check ${L.clockLabel(s.ts)}` : ""))
         .child(this.button(t, "ail-refresh", "Refresh now", true, (_e, cx) => self.startRefresh(cx), false)));
   }
 
