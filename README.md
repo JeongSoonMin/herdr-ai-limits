@@ -20,7 +20,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 |---|---|---|
 | Claude Code | undocumented `GET api.anthropic.com/api/oauth/usage` (requires a `claude-code` User-Agent; other UAs get rate-limited) | `~/.claude/.credentials.json` or macOS Keychain (`Claude Code-credentials`, `Claude Code`) |
 | Codex | undocumented `GET chatgpt.com/backend-api/wham/usage` | `~/.codex/auth.json` or macOS Keychain (`Codex Auth`) |
-| Antigravity | official `agy usage --json` CLI (v1.5.22+) | Google account sign-in via `agy login` |
+| Antigravity | official `agy usage --json` CLI (v1.5.22+), found at `~/.local/bin/agy` (macOS/Linux) or `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows) | Google account sign-in via `agy login` |
 
 - **Read-only by design:** credentials are used in memory only to fetch quota numbers — never written to disk, shared state, logs or anywhere else. Provider on/off flags are plain booleans stored next to the status snapshot; they never carry token material. The mod never refreshes tokens itself; an expired Codex token shows a "run codex once" hint instead.
 - Polls every 5 min while the window is visible; all providers fetched concurrently with per-provider failure isolation. The latest status snapshot (percentages + reset times only) is cached under Herdr's app-data directory and survives restarts/hot reloads. Only **tracked** providers are polled — a switched-off one is not contacted at all.
@@ -32,7 +32,7 @@ The mod renders whatever is signed in; providers without credentials show a guid
 
 - **Claude Code** — installed and signed in with your claude.ai subscription (`claude auth login`). An API-key-only setup shows "API key mode" (pay-per-token, no subscription limits exist).
 - **Codex** — Codex CLI installed and signed in via `codex login` (ChatGPT plan).
-- **Antigravity** — `agy` v1.5.22+ signed in with a Google account (`agy login`). Gemini-API-key sign-ins cannot read quotas; the panel points you to AI Studio instead.
+- **Antigravity** — `agy` v1.5.22+ signed in with a Google account (`agy login`). On Windows the official installer (`irm https://antigravity.google/cli/install.ps1 | iex`) puts it at `%LOCALAPPDATA%\agy\bin\agy.exe`, which the mod checks directly (the installer's PATH entry may not resolve inside the app). Gemini-API-key sign-ins cannot read quotas; the panel points you to AI Studio instead.
 
 ## Quick Install (via Herdr Agent)
 

@@ -38,6 +38,12 @@ const SPINNER_ICON = "mods/workspace-chrome/spinner.svg";
 let pendingMirror = [];   // fallback when the shared store is unavailable
 const KEEP_MISSING_MS = 30 * 60_000; // a failed poll keeps last known numbers this long
 
+// Host platform from the runtime window info; defaults to macOS when there is
+// no window (check mode) or the probe throws.
+function platformName() {
+  try { return window()?.platform ?? "macos"; } catch { return "macos"; }
+}
+
 let UA_CACHE = null;      // module scope: one `claude --version` per source version
 let lastStatus = null;    // module mirror so hot-reloaded copies render instantly
 let dataFile = null;
@@ -188,12 +194,19 @@ function planPill(t, plan) {
 // Short countdown for run-out warnings: 42m, 3h 12m, 4d 2h.
 async function claudeVersion() {
   if (UA_CACHE) return UA_CACHE;
-  let v = "2.1.80";
-  try {
-    const r = await exec("claude", ["--version"], { timeout: 8000 });
-    const m = /\d+\.\d+\.\d+/.exec(r?.stdout ?? "");
-    if (m) v = m[0];
-  } catch { /* keep default */ }
+  let v = "2.1.80"; // fallback when the CLI is not installed / not found
+  const platform = platformName();
+  const probes = L.claudeCandidates(platform, home()).map((bin) => [bin, ["--version"]]);
+  // npm installs expose `claude` as a .cmd shim; a direct spawn cannot start
+  // batch files on Windows, so let cmd.exe resolve it as a last resort.
+  if (platform === "windows") probes.push(["cmd", ["/d", "/c", "claude", "--version"]]);
+  for (const [bin, args] of probes) {
+    try {
+      const r = await exec(bin, args, { timeout: 8000 });
+      const m = /\d+\.\d+\.\d+/.exec(r?.stdout ?? "");
+      if (m) { v = m[0]; break; }
+    } catch { /* try the next install location */ }
+  }
   UA_CACHE = `claude-code/${v}`;
   return UA_CACHE;
 }
@@ -241,8 +254,9 @@ async function claudeState(sleep = null) {
     if (c) { oauth = c; st.source = "~/.claude/.credentials.json"; }
     else if (typeof raw === "string" && raw.includes("sk-ant-api")) fileApikey = true;
   } catch { /* absent */ }
-  // 2) macOS keychain items Claude Code may use
-  if (!oauth) {
+  // 2) macOS keychain items Claude Code may use (the `security` tool only
+  // exists on macOS; Windows/Linux keep the login in the credentials file)
+  if (!oauth && platformName() === "macos") {
     for (const svc of ["Claude Code-credentials", "Claude Code"]) {
       try {
         const r = await exec("security", ["find-generic-password", "-s", svc, "-w"], { timeout: 8000 });
@@ -309,7 +323,7 @@ async function codexState(sleep = null) {
     const c = L.parseCodexCreds(await readTextFile(`${home()}/.codex/auth.json`));
     if (c) { cauth = c; st.source = "~/.codex/auth.json"; }
   } catch { /* absent */ }
-  if (!cauth) {
+  if (!cauth && platformName() === "macos") {
     try {
       const r = await exec("security", ["find-generic-password", "-s", "Codex Auth", "-w"], { timeout: 8000 });
       const v = (r?.stdout ?? "").trim();
@@ -353,14 +367,16 @@ async function codexState(sleep = null) {
 async function agyState() {
   // The usage payload carries no plan/tier field, so plan stays null here.
   const st = { id: "antigravity", label: "Antigravity", status: "none", accountText: "", source: null, err: null, windows: [], plan: null };
-  // Prefer the absolute install path: the app process may not have ~/.local/bin in PATH.
-  const candidates = [`${home()}/.local/bin/agy`, "agy"];
+  // Prefer absolute install paths: the app process may not have the install
+  // directory on PATH (~/.local/bin on macOS/Linux; %LOCALAPPDATA%\agy\bin on
+  // Windows, whose installer PATH entry is often left as a literal %VAR%).
+  const candidates = L.agyCandidates(platformName(), home());
   let r = null, launched = false, launchErr = null;
   for (const bin of candidates) {
     try { r = await exec(bin, ["usage", "--json"], { timeout: 40000 }); launched = true; break; }
     catch (e) {
       const m = String(e?.message ?? e);
-      if (/not found|ENOENT|no such file/i.test(m)) continue; // missing at this path; try the next candidate
+      if (L.isMissingBinaryError(m)) continue; // missing at this path; try the next candidate
       launchErr = L.redact(m); break; // binary exists but failed for real: report that, not "not installed"
     }
   }

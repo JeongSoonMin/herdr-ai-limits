@@ -371,6 +371,61 @@ export function codexUsageWindows(rl) {
   return windows;
 }
 
+// --- CLI discovery (pure, platform-aware) ---
+
+// Error text from a failed spawn when the binary simply is not there. Covers
+// POSIX ("not found", ENOENT) and Windows ("The system cannot find the file
+// specified") wording, so the candidate loop can move on instead of treating
+// it as a real launch failure.
+export function isMissingBinaryError(message) {
+  return /not found|ENOENT|no such file|cannot find the (?:file|path)|can't find the file|system cannot find the (?:file|path)|not recognized/i
+    .test(String(message ?? ""));
+}
+
+// Antigravity CLI install locations:
+//  - macOS/Linux: ~/.local/bin/agy (install.sh)
+//  - Windows:     %LOCALAPPDATA%\agy\bin\agy.exe (install.ps1 / install.cmd)
+//    The Windows installer writes a literal %LOCALAPPDATA% entry to the user
+//    PATH, which the app's inherited environment does not expand — so the
+//    plain `agy` lookup fails and the absolute path must be tried.
+// The trailing bare names cover custom installs that are properly on PATH.
+export function agyCandidates(platform, homeDir) {
+  const h = String(homeDir ?? "").replace(/[\\/]+$/, "");
+  const win = platform === "windows";
+  const winHome = win && (/^[A-Za-z]:[\\/]/.test(h) || h.startsWith("\\\\"));
+  const out = [];
+  if (winHome) {
+    out.push(`${h}\\AppData\\Local\\agy\\bin\\agy.exe`);
+    out.push(`${h}\\AppData\\Local\\agy\\bin\\agy`);
+    out.push(`${h}\\.local\\bin\\agy.exe`);
+    out.push(`${h}\\.local\\bin\\agy`);
+  } else if (h) {
+    // Unix hosts, and WSL (platform stays "windows" but home is a distro path).
+    out.push(`${h}/.local/bin/agy`);
+  }
+  if (win) out.push("agy.exe", "agy");
+  else out.push("agy");
+  return out;
+}
+
+// Claude Code CLI locations — only used to read the version for the
+// User-Agent header. Windows native installs land in %USERPROFILE%\.local\bin;
+// npm shims (*.cmd) are handled by the caller through `cmd /c`.
+export function claudeCandidates(platform, homeDir) {
+  const h = String(homeDir ?? "").replace(/[\\/]+$/, "");
+  const win = platform === "windows";
+  const winHome = win && (/^[A-Za-z]:[\\/]/.test(h) || h.startsWith("\\\\"));
+  const out = [];
+  if (winHome) {
+    out.push(`${h}\\.local\\bin\\claude.exe`);
+    out.push(`${h}\\.local\\bin\\claude`);
+  } else if (h) {
+    out.push(`${h}/.local/bin/claude`);
+  }
+  out.push(...(win ? ["claude.exe", "claude"] : ["claude"]));
+  return out;
+}
+
 // `agy usage --json` payload -> window list (API reports remaining fractions).
 export function agyUsageWindows(j) {
   const windows = [];

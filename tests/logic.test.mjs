@@ -9,6 +9,7 @@ import {
   num, redact, normWindow, parseClaudeCreds, parseCodexCreds,
   fmtPct, fmtReset, backAt, agoLabel, clockLabel, statusLine,
   claudeUsageWindows, codexUsageWindows, agyUsageWindows,
+  agyCandidates, claudeCandidates, isMissingBinaryError,
 } from "../mods/ai-limits/logic.js";
 
 const NOW = Date.parse("2026-12-25T12:00:00Z");
@@ -74,6 +75,41 @@ test("agyUsageWindows converts remaining fraction to used percent", () => {
   assert.equal(w[0].pct, 75); assert.equal(w[0].short, "weekly");
   assert.equal(w[1].pct, 0); assert.equal(w[1].short, "5h");
   assert.deepEqual(agyUsageWindows({}), []);
+});
+
+test("CLI candidates cover platform install paths", () => {
+  const mac = agyCandidates("macos", "/Users/me");
+  assert.equal(mac[0], "/Users/me/.local/bin/agy");
+  assert.ok(mac.includes("agy"));
+  assert.ok(!mac.some((p) => p.includes("AppData")));
+
+  const win = agyCandidates("windows", "C:\\Users\\me");
+  assert.equal(win[0], "C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe");
+  assert.ok(win.includes("C:\\Users\\me\\.local\\bin\\agy.exe"));
+  assert.ok(win.includes("agy.exe"));
+  assert.ok(win.includes("agy"));
+  // No mixed separators on the official Windows path.
+  assert.ok(!win[0].includes("/"));
+
+  // WSL: platform stays "windows" but home is a distro path.
+  const wsl = agyCandidates("windows", "/home/me");
+  assert.equal(wsl[0], "/home/me/.local/bin/agy");
+  assert.ok(!wsl.some((p) => p.includes("AppData")));
+  assert.ok(wsl.includes("agy"));
+
+  const claudeWin = claudeCandidates("windows", "C:\\Users\\me");
+  assert.equal(claudeWin[0], "C:\\Users\\me\\.local\\bin\\claude.exe");
+  assert.ok(claudeWin.includes("claude"));
+  assert.equal(claudeCandidates("macos", "/Users/me")[0], "/Users/me/.local/bin/claude");
+});
+
+test("isMissingBinaryError recognizes POSIX and Windows spawn failures", () => {
+  assert.ok(isMissingBinaryError("failed to start agy: No such file or directory (os error 2)"));
+  assert.ok(isMissingBinaryError("program not found"));
+  assert.ok(isMissingBinaryError("The system cannot find the file specified. (os error 2)"));
+  assert.ok(isMissingBinaryError("'agy' is not recognized as an internal or external command"));
+  assert.ok(!isMissingBinaryError("timeout after 40000ms"));
+  assert.ok(!isMissingBinaryError("agy usage returned no data"));
 });
 
 test("runsOutIn predicts run-out only when the pace is ahead of the reset", () => {
