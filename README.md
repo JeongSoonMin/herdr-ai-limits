@@ -4,7 +4,7 @@ AI coding-agent usage limits sidebar mod for [Herdr](https://herdr.dev) — **Cl
 
 ![AI limits intro card](preview.png)
 
-*The image above is the intro card — headline, feature pills and a live screenshot — and the preview the Herdr gallery shows.*
+*The image above is the intro card — headline, feature pills and a sample-data mock — and the preview the Herdr gallery shows. The figures in the preview are sample data, not real usage.*
 
 ## What you see
 
