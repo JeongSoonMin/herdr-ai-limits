@@ -30,6 +30,27 @@ export function trackedProviders(status, prefsObj) {
   return list.filter((p) => p && prefsObj?.[p.id] !== false);
 }
 
+// Provider ids still mid-refresh, for the spinner. `payload` is the
+// shared-store [ts, ids] broadcast and `mirror` the local { ts, ids } copy
+// kept when the store is unavailable. A source only counts while it is fresh
+// (ts within ttl of now) — a write left behind by a refresh whose view was
+// closed or task cancelled mid-flight must expire, not spin forever. The
+// timestamp is coerced with Number(): shared() may hand back numeric strings.
+export function pendingIds(payload, mirror, now = Date.now(), ttl = 60_000) {
+  const pick = (ts, ids) => {
+    const t = Number(ts);
+    return Number.isFinite(t) && t > 0 && now - t <= ttl && Array.isArray(ids)
+      ? ids.filter((id) => ALL_IDS.includes(id))
+      : null;
+  };
+  if (Array.isArray(payload)) {
+    const fromStore = pick(payload[0], payload[1]);
+    if (fromStore) return new Set(fromStore);
+  }
+  const fromMirror = pick(mirror?.ts, mirror?.ids);
+  return fromMirror ? new Set(fromMirror) : new Set();
+}
+
 // Snapshot a view should render: the fresher of the module mirror and the
 // view's own copy.
 export function freshStatus(mirror, own) {

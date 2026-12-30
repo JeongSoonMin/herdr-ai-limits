@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  sanitizePrefs, prefsBlob, trackedProviders, freshStatus,
+  sanitizePrefs, prefsBlob, trackedProviders, freshStatus, pendingIds,
   clampN, pctTone, providerBase, tightestWindow, runsOutIn, fmtDur, runOutText,
   num, redact, normWindow, parseClaudeCreds, parseCodexCreds,
   fmtPct, fmtReset, backAt, agoLabel, clockLabel, statusLine,
@@ -173,6 +173,33 @@ test("trackedProviders drops paused ids; freshStatus picks the fresher", () => {
   assert.deepEqual(freshStatus({ ts: 2 }, { ts: 1 }).ts, 2);
   assert.deepEqual(freshStatus(null, { ts: 1 }).ts, 1);
   assert.equal(freshStatus(null, null), null);
+});
+
+test("pendingIds shows fresh shared pending, falls back to fresh mirror", () => {
+  const now = 1_000_000;
+  assert.deepEqual([...pendingIds([now - 1000, ["claude", "codex"]], { ts: 0, ids: [] }, now)], ["claude", "codex"]);
+  // String timestamp from the shared store is coerced.
+  assert.deepEqual([...pendingIds([String(now - 1000), ["antigravity"]], { ts: 0, ids: [] }, now)], ["antigravity"]);
+  // Store unavailable (null payload) -> fresh mirror.
+  assert.deepEqual([...pendingIds(null, { ts: now - 1000, ids: ["codex"] }, now)], ["codex"]);
+  // Empty pending is empty, not a spinner.
+  assert.deepEqual([...pendingIds([now, []], { ts: now, ids: [] }, now)], []);
+  // Unknown ids are filtered.
+  assert.deepEqual([...pendingIds([now, ["claude", "bogus"]], { ts: 0, ids: [] }, now)], ["claude"]);
+});
+
+test("pendingIds expires stale writes instead of spinning forever", () => {
+  const now = 1_000_000;
+  const ttl = 60_000;
+  // The bug: a stale shared payload fell back to a timestamp-less mirror and
+  // kept the spinner on indefinitely. Both sources stale -> empty.
+  assert.deepEqual([...pendingIds([now - ttl - 1, ["claude"]], { ts: now - ttl - 1, ids: ["claude"] }, now, ttl)], []);
+  // Stale shared but fresh mirror (store write raced) -> mirror wins.
+  assert.deepEqual([...pendingIds([now - ttl - 1, ["claude"]], { ts: now - 1000, ids: ["codex"] }, now, ttl)], ["codex"]);
+  // Junk payloads never spin.
+  for (const junk of [null, "x", [NaN, ["claude"]], [-5, ["claude"]], [now, "claude"], [now, null]]) {
+    assert.deepEqual([...pendingIds(junk, { ts: 0, ids: [] }, now, ttl)], [], `junk: ${JSON.stringify(junk)}`);
+  }
 });
 
 test("statusLine renders windows and error states", () => {

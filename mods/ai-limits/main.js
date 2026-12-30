@@ -35,7 +35,13 @@ const STATUS_PING = ["ai-limits", "status"].join(".");
 const PENDING_KEY = ["ai-limits", "pending"].join(".");
 const PENDING_TTL = 60_000;
 const SPINNER_ICON = "mods/workspace-chrome/spinner.svg";
-let pendingMirror = [];   // fallback when the shared store is unavailable
+// Mirror of the last pending broadcast, with its timestamp so a write left
+// behind by an interrupted refresh expires like the shared-store copy does.
+// Refresh runs in flight across all mounted copies (chip + dialog share
+// module scope); only the last finishing run clears the broadcast, so an
+// early finisher cannot drop a spinner another copy still needs.
+let pendingMirror = { ts: 0, ids: [] };
+let activeRefreshes = 0;
 const KEEP_MISSING_MS = 30 * 60_000; // a failed poll keeps last known numbers this long
 
 // Host platform from the runtime window info; defaults to macOS when there is
@@ -99,16 +105,14 @@ function setProvider(id, on) {
 // Broadcast which providers are mid-refresh; every mounted copy renders a
 // spinner for them and drops it as each one resolves.
 function setPending(ids) {
-  pendingMirror = ids.slice();
-  try { setShared(PENDING_KEY, [Date.now(), ids]); } catch { /* store unavailable */ }
+  pendingMirror = { ts: Date.now(), ids: ids.slice() };
+  try { setShared(PENDING_KEY, [pendingMirror.ts, ids]); } catch { /* store unavailable */ }
 }
 
 function pendingSet() {
   let payload = null;
   try { payload = shared(PENDING_KEY); } catch { /* store unavailable */ }
-  const fresh = Array.isArray(payload) && Date.now() - (payload[0] ?? 0) <= PENDING_TTL;
-  const src = fresh ? payload[1] : pendingMirror;
-  return new Set(Array.isArray(src) ? src.filter((id) => L.ALL_IDS.includes(id)) : []);
+  return L.pendingIds(payload, pendingMirror, Date.now(), PENDING_TTL);
 }
 
 // Startup hydration: shared store first per key, disk backup fills the gaps.
@@ -527,52 +531,66 @@ export default class AiLimits extends View {
     // previous numbers are dropped from the snapshot. Entries for providers
     // with an in-flight refresh are kept unchanged so a single-provider toggle
     // cannot blank the other rows.
-    const on = L.ALL_IDS.filter((id) => prefs[id] !== false);
-    const ids = (only ?? on).filter((id) => on.includes(id));
-    const results = new Map();
-    let inflight = ids.slice();
-    setPending(inflight);
-    await Promise.all(ids.map(async (id) => {
-      const def = PROVIDERS.find((p) => p.id === id);
-      try {
-        results.set(id, await def.run(sleep));
-      } catch (e) {
-        results.set(id, {
-          id, label: def.label, status: "error", accountText: "", source: null,
-          err: L.redact(String(e?.message ?? e)).slice(0, 120), windows: [], plan: null,
-        });
-      }
-      inflight = inflight.filter((x) => x !== id);
+    // The finally is the guaranteed spinner-off: the per-provider
+    // setPending([]) above only runs if every probe settles, so a throw
+    // between setPending(inflight) and the merge used to leave the last
+    // non-empty pending write in place forever (PENDING_TTL in pendingIds
+    // is only the backstop for tasks cancelled outright, e.g. view close).
+    activeRefreshes++;
+    try {
+      const on = L.ALL_IDS.filter((id) => prefs[id] !== false);
+      const ids = (only ?? on).filter((id) => on.includes(id));
+      const results = new Map();
+      let inflight = ids.slice();
       setPending(inflight);
-    }));
+      await Promise.all(ids.map(async (id) => {
+        const def = PROVIDERS.find((p) => p.id === id);
+        try {
+          results.set(id, await def.run(sleep));
+        } catch (e) {
+          results.set(id, {
+            id, label: def.label, status: "error", accountText: "", source: null,
+            err: L.redact(String(e?.message ?? e)).slice(0, 120), windows: [], plan: null,
+          });
+        }
+        inflight = inflight.filter((x) => x !== id);
+        setPending(inflight);
+      }));
 
-    // Merge: a poll that came back with no numbers for a provider keeps its
-    // last known reading (while it is younger than KEEP_MISSING_MS) and marks
-    // it stale, so a transient failure never blanks a row that had fresh
-    // numbers. Entries for providers still in flight are kept unchanged.
-    const now = Date.now();
-    const prevTs = this.s?.ts ?? now;
-    const prev = new Map((this.s?.providers ?? []).map((p) => [p.id, p]));
-    const providers = [];
-    for (const def of PROVIDERS) {
-      if (prefs[def.id] === false) continue;
-      const fresh = results.get(def.id);
-      const old = prev.get(def.id);
-      if (!fresh) { if (old) providers.push({ ...old }); continue; }
-      if ((fresh.windows ?? []).length) providers.push({ ...fresh, updatedAt: now });
-      else if (old?.windows?.length && now - (old.updatedAt ?? prevTs) < KEEP_MISSING_MS) {
-        providers.push({ ...old, stale: true, staleNote: fresh.err ?? "Not read this time" });
-      } else providers.push(fresh);
+      // Merge: a poll that came back with no numbers for a provider keeps its
+      // last known reading (while it is younger than KEEP_MISSING_MS) and marks
+      // it stale, so a transient failure never blanks a row that had fresh
+      // numbers. Entries for providers still in flight are kept unchanged.
+      const now = Date.now();
+      const prevTs = this.s?.ts ?? now;
+      const prev = new Map((this.s?.providers ?? []).map((p) => [p.id, p]));
+      const providers = [];
+      for (const def of PROVIDERS) {
+        if (prefs[def.id] === false) continue;
+        const fresh = results.get(def.id);
+        const old = prev.get(def.id);
+        if (!fresh) { if (old) providers.push({ ...old }); continue; }
+        if ((fresh.windows ?? []).length) providers.push({ ...fresh, updatedAt: now });
+        else if (old?.windows?.length && now - (old.updatedAt ?? prevTs) < KEEP_MISSING_MS) {
+          providers.push({ ...old, stale: true, staleNote: fresh.err ?? "Not read this time" });
+        } else providers.push(fresh);
+      }
+      const next = { ts: now, providers };
+      this.s = next;
+      lastStatus = next;
+      persist(next);
+      // Cross-view broadcast (same trick as the prefs toggle): setShared re-renders
+      // every mounted copy and each render reads through L.freshStatus(), so a
+      // dialog-side "Refresh now" moves the sidebar chip's clock in the same frame
+      // instead of waiting for its next poll tick. Payload stays tiny on purpose.
+      try { setShared(STATUS_PING, next.ts); } catch { /* store unavailable */ }
+    } finally {
+      activeRefreshes--;
+      if (activeRefreshes <= 0) {
+        activeRefreshes = 0;
+        setPending([]);
+      }
     }
-    const next = { ts: now, providers };
-    this.s = next;
-    lastStatus = next;
-    persist(next);
-    // Cross-view broadcast (same trick as the prefs toggle): setShared re-renders
-    // every mounted copy and each render reads through L.freshStatus(), so a
-    // dialog-side "Refresh now" moves the sidebar chip's clock in the same frame
-    // instead of waiting for its next poll tick. Payload stays tiny on purpose.
-    try { setShared(STATUS_PING, next.ts); } catch { /* store unavailable */ }
   }
 
   startRefresh(cx, ids = null) {
