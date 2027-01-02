@@ -90,11 +90,15 @@ function savePrefs(next) {
   Promise.resolve()
     .then(() => writeTextFile(prefsFile, text, prefsLast))
     .then(() => { prefsLast = text; })
-    .catch(() => {
-      // CAS mismatch (another copy wrote first): resync so the next save matches.
-      readTextFile(prefsFile)
-        .then((cur) => { prefsLast = cur ?? null; })
-        .catch(() => {});
+    .catch(async () => {
+      // CAS mismatch (another copy wrote first): re-read and retry once
+      // against the current on-disk content, so a toggle is not silently
+      // dropped until some later save happens to run.
+      try {
+        const cur = await readTextFile(prefsFile);
+        await writeTextFile(prefsFile, text, cur ?? null);
+        prefsLast = text;
+      } catch { /* diverged again: leave for the next save */ }
     });
 }
 
@@ -160,11 +164,14 @@ function persist(st) {
   Promise.resolve()
     .then(() => writeTextFile(dataFile, text, lastWritten))
     .then(() => { lastWritten = text; })
-    .catch(() => {
-      // File exists with other content (restart / CAS drift): resync from disk.
-      readTextFile(dataFile)
-        .then((cur) => { lastWritten = cur ?? null; })
-        .catch(() => {});
+    .catch(async () => {
+      // File exists with other content (restart / CAS drift): retry once
+      // against the current on-disk content rather than dropping the write.
+      try {
+        const cur = await readTextFile(dataFile);
+        await writeTextFile(dataFile, text, cur ?? null);
+        lastWritten = text;
+      } catch { /* diverged again: the next poll rewrites the cache */ }
     });
 }
 
