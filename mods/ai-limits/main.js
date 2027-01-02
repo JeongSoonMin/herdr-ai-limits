@@ -52,6 +52,7 @@ function platformName() {
 
 let UA_CACHE = null;      // module scope: one `claude --version` per source version
 let lastStatus = null;    // module mirror so hot-reloaded copies render instantly
+let refreshTail = Promise.resolve(); // module-level queue: all view copies refresh serially
 let dataFile = null;
 try { dataFile = `${appHome()}/data/ai-limits/status.json`; } catch { /* no app home */ }
 let prefsFile = null;
@@ -511,17 +512,17 @@ export default class AiLimits extends View {
   }
 
   async refresh(only = null, sleep = null) {
-    // Serialize overlapping refreshes (poll tick + ↻ click + dialog open): each
-    // merges against this.s and persists, and without a queue the slower one
-    // lands its stale merge last, overwriting fresher numbers and flipping the
-    // pending spinner around. Chained, not raced — a failed refresh does not
-    // wedge the queue.
-    const tail = this.refreshTail ?? Promise.resolve();
+    // Serialize overlapping refreshes (poll tick + ↻ click + dialog open)
+    // across all view copies: the queue is module-level because each view's
+    // refreshTail would let two views refresh concurrently, and the slower
+    // stale merge would overwrite the fresher numbers (lastStatus). Chained,
+    // not raced — a failed refresh does not wedge the queue.
+    const tail = refreshTail;
     const next = tail.then(
       () => this.refreshNow(only, sleep),
       () => this.refreshNow(only, sleep),
     );
-    this.refreshTail = next.catch(() => { });
+    refreshTail = next.catch(() => { });
     return next;
   }
 
@@ -562,8 +563,10 @@ export default class AiLimits extends View {
       // it stale, so a transient failure never blanks a row that had fresh
       // numbers. Entries for providers still in flight are kept unchanged.
       const now = Date.now();
-      const prevTs = this.s?.ts ?? now;
-      const prev = new Map((this.s?.providers ?? []).map((p) => [p.id, p]));
+      // Merge against the module mirror so a queued refresh never overwrites
+      // numbers a fresher refresh already produced.
+      const prevTs = lastStatus?.ts ?? now;
+      const prev = new Map((lastStatus?.providers ?? []).map((p) => [p.id, p]));
       const providers = [];
       for (const def of PROVIDERS) {
         if (prefs[def.id] === false) continue;
