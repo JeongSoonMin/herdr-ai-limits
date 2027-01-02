@@ -82,7 +82,7 @@ async function waitForPrefs(cx) {
 // Only booleans for the three known ids count; partial maps are merged key by
 // key against the disk backup, so a mangled or stale key can never silently
 // mute a provider (an entry under an unknown key is ignored outright).
-function savePrefs(next) {
+function savePrefs(next, patch = null) {
   prefs = { ...next };
   setShared(PREFS_KEY, L.prefsBlob(prefs));
   if (!prefsFile) return;
@@ -91,20 +91,33 @@ function savePrefs(next) {
     .then(() => writeTextFile(prefsFile, text, prefsLast))
     .then(() => { prefsLast = text; })
     .catch(async () => {
-      // CAS mismatch (another copy wrote first): re-read and retry once
-      // against the current on-disk content, so a toggle is not silently
-      // dropped until some later save happens to run.
+      // CAS mismatch (another copy wrote first): re-read and merge the
+      // intended patch onto the current on-disk prefs instead of blindly
+      // overwriting the other copy's toggle.
       try {
         const cur = await readTextFile(prefsFile);
-        await writeTextFile(prefsFile, text, cur ?? null);
-        prefsLast = text;
+        let disk = null;
+        if (cur) { try { disk = L.sanitizePrefs(JSON.parse(cur)); } catch { /* corrupt file: fall back to next */ } }
+        const merged = { ...prefs };
+        if (disk && patch) {
+          for (const id of L.ALL_IDS) {
+            merged[id] = Object.prototype.hasOwnProperty.call(patch, id)
+              ? patch[id]
+              : (typeof disk[id] === "boolean" ? disk[id] : merged[id]);
+          }
+        }
+        const mergedText = JSON.stringify(L.prefsBlob(merged), null, 1);
+        await writeTextFile(prefsFile, mergedText, cur ?? null);
+        prefsLast = mergedText;
+        prefs = merged;
+        setShared(PREFS_KEY, L.prefsBlob(merged));
       } catch { /* diverged again: leave for the next save */ }
     });
 }
 
 function setProvider(id, on) {
   if (!L.ALL_IDS.includes(id)) return;
-  savePrefs({ ...prefs, [id]: on });
+  savePrefs({ ...prefs, [id]: on }, { [id]: on });
 }
 
 // Broadcast which providers are mid-refresh; every mounted copy renders a
@@ -165,10 +178,14 @@ function persist(st) {
     .then(() => writeTextFile(dataFile, text, lastWritten))
     .then(() => { lastWritten = text; })
     .catch(async () => {
-      // File exists with other content (restart / CAS drift): retry once
-      // against the current on-disk content rather than dropping the write.
+      // File exists with other content (restart / CAS drift): re-read and
+      // retry only if this snapshot is at least as fresh as what's on disk,
+      // so a stale write never overwrites a newer copy's cache.
       try {
         const cur = await readTextFile(dataFile);
+        let curTs = 0;
+        if (cur) { try { curTs = Number(JSON.parse(cur)?.ts) || 0; } catch { /* corrupt cache */ } }
+        if (curTs > slim.ts) { lastWritten = cur; return; }
         await writeTextFile(dataFile, text, cur ?? null);
         lastWritten = text;
       } catch { /* diverged again: the next poll rewrites the cache */ }
